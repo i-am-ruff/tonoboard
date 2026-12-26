@@ -55,7 +55,14 @@ import {
   wrapInKanban,
   wrapInSection,
 } from "./actions.js";
-import { closeSettingsPage, getSettings, openSettingsPage, saveToolOrder } from "./settings.js";
+import {
+  closeSettingsPage,
+  getSettings,
+  openSettingsPage,
+  resetAppZoom,
+  saveToolOrder,
+  stepAppZoom,
+} from "./settings.js";
 import { LANGUAGES, getLanguage, setLanguage, t, translateActionText } from "./i18n.js";
 import { initComments } from "./comments-panel.js";
 import { initCommandPalette, openCommandPalette } from "./command-palette.js";
@@ -66,7 +73,7 @@ import { createTemplateFromSelection, openTemplateLibrary } from "./templates.js
 import { openWorkspacePopover } from "./workspace-mode.js";
 import { icon } from "./icons.js";
 import { CARD_ASPECTS, columnChildren, createCard, getCard, layoutColumns, TYPE_LABELS } from "./model.js";
-import { cardElement, renderView } from "./render.js";
+import { beginViewGesture, cancelViewTransition, cardElement, renderView } from "./render.js";
 import { clearDropPreview, previewDrop } from "./drop-preview.js";
 import {
   canRedo,
@@ -1003,6 +1010,9 @@ function buildCommands() {
     { id: "view.zoom-in", label: t("menu.zoomIn"), group: "View", icon: "zoom", shortcut: "Ctrl+=", run: () => zoomBy(1.2) },
     { id: "view.zoom-out", label: t("menu.zoomOut"), group: "View", icon: "zoom", shortcut: "Ctrl+-", run: () => zoomBy(1 / 1.2) },
     { id: "view.zoom-reset", label: t("menu.resetZoom"), group: "View", icon: "zoom", shortcut: "Ctrl+0", run: () => zoomBy(1 / state.view.zoom) },
+    { id: "view.app-zoom-in", label: t("menu.appZoomIn"), group: "View", icon: "zoom", shortcut: "Ctrl+Alt+=", run: () => changeAppZoom(1) },
+    { id: "view.app-zoom-out", label: t("menu.appZoomOut"), group: "View", icon: "zoom", shortcut: "Ctrl+Alt+-", run: () => changeAppZoom(-1) },
+    { id: "view.app-zoom-reset", label: t("menu.appZoomReset"), group: "View", icon: "zoom", shortcut: "Ctrl+Alt+0", run: () => changeAppZoom(0) },
     { id: "view.theme", label: t("menu.toggleTheme"), group: "View", icon: "sun", run: () => setTheme(state.theme === "light" || state.theme === "softLight" ? "dark" : "light") },
     {
       id: "view.performance",
@@ -1227,11 +1237,22 @@ function wireZoom() {
     if (action === "in") zoomBy(1.2);
     else if (action === "out") zoomBy(1 / 1.2);
     else {
+      cancelViewTransition();
       state.view.zoom = 1;
       notify("view");
       renderView();
     }
   });
+}
+
+function changeAppZoom(direction) {
+  const next = direction === 0 ? resetAppZoom() : stepAppZoom(direction);
+  const label = `${Math.round(next * 100)}%`;
+  toast(
+    bridge.hasTauri && !bridge.hasWeb
+      ? `Application zoom: ${label}`
+      : `Application zoom: ${label} (desktop app)`
+  );
 }
 
 function zoomBy(factor) {
@@ -1246,6 +1267,7 @@ function zoomBy(factor) {
   state.view.zoom = zoom;
   state.view.x = px - worldX * zoom;
   state.view.y = py - worldY * zoom;
+  beginViewGesture();
   notify("view");
   renderView();
 }
@@ -1533,13 +1555,31 @@ function wireGlobalEvents() {
 }
 
 function onShortcut(event) {
+  const mod = event.ctrlKey || event.metaKey;
+  if (mod && event.altKey && !event.getModifierState?.("AltGraph")) {
+    const key = event.key.toLowerCase();
+    if (event.code === "Equal" || event.code === "NumpadAdd" || key === "=" || key === "+") {
+      event.preventDefault();
+      changeAppZoom(1);
+      return;
+    }
+    if (event.code === "Minus" || event.code === "NumpadSubtract" || key === "-") {
+      event.preventDefault();
+      changeAppZoom(-1);
+      return;
+    }
+    if (event.code === "Digit0" || event.code === "Numpad0" || key === "0") {
+      event.preventDefault();
+      changeAppZoom(0);
+      return;
+    }
+  }
   if (documentEditorOpen() || drawingEditorOpen()) return;
   const typing =
     event.target &&
     (event.target.isContentEditable ||
       event.target.tagName === "INPUT" ||
       event.target.tagName === "TEXTAREA");
-  const mod = event.ctrlKey || event.metaKey;
 
   if (event.key === "Escape") {
     closeTransient();
@@ -1615,7 +1655,7 @@ function onShortcut(event) {
     }
     return;
   }
-  if (mod && event.altKey) {
+  if (mod && event.altKey && !event.getModifierState?.("AltGraph")) {
     const key = event.key.toLowerCase();
     if (key === "n") {
       event.preventDefault();
@@ -1653,6 +1693,7 @@ function onShortcut(event) {
   }
   if (mod && event.key === "0") {
     event.preventDefault();
+    cancelViewTransition();
     state.view.zoom = 1;
     notify("view");
     renderView();
@@ -2034,6 +2075,8 @@ function openHelpModal() {
     ["Pan", "Space + drag, middle drag, wheel"],
     ["Zoom", "Ctrl + wheel, Ctrl +/-"],
     ["Zoom to 100%", "Ctrl + 0"],
+    ["Application zoom", "Ctrl + Alt + +/-"],
+    ["Reset application zoom", "Ctrl + Alt + 0"],
     ["Edit text", "Double click a card"],
     ["New note", "Double click empty canvas"],
     ["Select all", "Ctrl + A"],
