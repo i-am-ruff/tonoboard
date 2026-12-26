@@ -83,12 +83,14 @@ While a zoom gesture is live the world instead gets `zoom: 1` and
 re-rasterises every card, which on Windows/WebView2 costs more than a 144 Hz frame even on an
 eighteen-card board and hundreds of milliseconds on a five-hundred-card board. A composited scale is a
 GPU operation, so `interact.js` accumulates wheel steps into one view update per animation frame, calls
-`beginViewGesture()` and the board stays at the display rate. `render.js` closes the gesture after
-160 ms of quiet and repaints once with the exact CSS zoom, so text is crisp at rest. That single swap
-is where a compositor can show one frame with the old raster and the new zoom together, which reads as
-a flicker; when the browser supports it the swap runs inside `document.startViewTransition()` and the
-110 ms crossfade hides the re-raster, with transitions disabled for the swap frames
-(`html.is-view-settling`). Measurements that divide a client rect by the zoom, or read a scroll height
+`beginViewGesture()` and the board stays at the display rate. `render.js` closes the gesture after 260 ms of quiet and repaints once with the exact CSS
+zoom, so text is crisp at rest. That single swap is where a compositor can show one frame with the old
+raster and the new zoom together, which reads as a flicker; when the browser supports it the swap runs
+inside `document.startViewTransition()` and the 110 ms crossfade hides the re-raster, with transitions
+disabled for the swap frames (`html.is-view-settling`). The `::view-transition` pseudo-element layer
+uses `pointer-events: none`, active transitions are skipped synchronously on the first `pointerdown`
+or `wheel` event, and zoom settling is suspended while a pan or drag gesture is active so middle-mouse
+panning and consecutive wheel zooms never get swallowed or skipped. Measurements that divide a client rect by the zoom, or read a scroll height
 that CSS zoom would scale, use `usesTransformZoom()` so they stay correct in both paint modes. Because
 the view is written once per frame, `localStorage` persistence of the view is debounced (250 ms)
 instead of writing on every wheel event.
@@ -287,14 +289,18 @@ same rule, so a trashed or nested board is never chosen just because it is newes
 ## Settings and GPU acceleration
 
 Preferences are stored in the `meta` table (`ui_settings` as one JSON object, plus
-`gpu_acceleration` as its own key). The dialog borrows the Photon preferences structure (dark header,
+`gpu_acceleration` and `app_zoom` as their own keys so the Rust host can read them before creating
+or showing the window). The dialog borrows the Photon preferences structure (dark header,
 search field, category rail, scrolling content pane, Reset and Done) but keeps only what this app
 actually uses: Account (profile picture, first and last name, email, password, Save and Cancel), Server
 (local runtime details plus service connection, passkeys and sharing pages), Backup (back up now,
 export ZIP, open folder), General (language, autosave, clipboard export, image interpolation,
-board export), Appearance (theme, reduce motion, Heading/Body/Code font, grid size, grid visibility,
-zoom reset), Tools (show or hide rail tools), Performance (GPU acceleration), MCP (server path,
-transport, database, copyable client config) and About (version, storage, data folder, board counts).
+board export), Appearance (theme, Heading/Body/Code font, application zoom, reduce motion, grid
+size, grid visibility, board zoom reset), Tools (show or hide rail tools), Performance (GPU
+acceleration), MCP (server path, transport, database, copyable client config) and About (version,
+storage, data folder, board counts). Application zoom scales the entire desktop WebView natively via
+`WebviewWindow::set_zoom` (75%–200%, also reachable from the View menu, Command Palette and
+`Ctrl+Alt+` / `Ctrl+Alt-` / `Ctrl+Alt+0`) while leaving board canvas zoom independent.
 The cosmetic options from the reference window (integrations, scratch disks, plug-ins, units,
 history log) were dropped.
 
