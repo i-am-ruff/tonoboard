@@ -32,8 +32,11 @@ let lastPaintZoom = 1;
 // idle beat and the exact CSS zoom is applied once, so text is crisp again at rest.
 let viewGestureActive = false;
 let viewSettleTimer = 0;
+let viewSettleSuspended = false;
+let viewSettleGen = 0;
+let activeViewTransition = null;
 let lastViewSignature = "";
-const VIEW_SETTLE_MS = 160;
+const VIEW_SETTLE_MS = 260;
 const boardPreviewCache = new Map();
 // WebKitGTK's CSS zoom scales boxes but leaves text at its original size. Chromium reflows text
 // correctly, so only the Linux/WebKit path needs the composited transform at rest; a live zoom
@@ -1045,20 +1048,52 @@ function rebuildCards() {
   }
 }
 
-export function beginViewGesture() {
-  viewGestureActive = true;
+export function cancelViewTransition() {
+  viewSettleGen += 1;
+  if (!activeViewTransition) return;
+  const current = activeViewTransition;
+  activeViewTransition = null;
+  try {
+    current.skipTransition();
+  } catch {
+    /* transition may already have finished */
+  }
+}
+
+export function suspendViewSettle() {
+  viewSettleSuspended = true;
+  clearTimeout(viewSettleTimer);
+  viewSettleTimer = 0;
+  cancelViewTransition();
+}
+
+export function resumeViewSettle() {
+  viewSettleSuspended = false;
+  if (!viewGestureActive) return;
   clearTimeout(viewSettleTimer);
   viewSettleTimer = window.setTimeout(endViewGesture, VIEW_SETTLE_MS);
 }
 
+export function beginViewGesture() {
+  cancelViewTransition();
+  viewGestureActive = true;
+  clearTimeout(viewSettleTimer);
+  viewSettleTimer = 0;
+  if (!viewSettleSuspended) {
+    viewSettleTimer = window.setTimeout(endViewGesture, VIEW_SETTLE_MS);
+  }
+}
+
 function endViewGesture() {
   viewSettleTimer = 0;
-  if (!viewGestureActive) return;
+  if (!viewGestureActive || viewSettleSuspended) return;
+  const gen = ++viewSettleGen;
   // Settling swaps the composited transform for the exact CSS zoom, which re-rasterises the board.
   // Chromium can show one frame with the old raster and the new zoom together, which reads as a
   // flicker; a short view transition crossfades the old and new paint instead. Browsers without the
   // API (WebKitGTK always paints with the transform) simply swap.
   const apply = () => {
+    if (viewSettleSuspended || gen !== viewSettleGen) return;
     viewGestureActive = false;
     const root = document.documentElement;
     root.classList.add("is-view-settling");
@@ -1069,7 +1104,12 @@ function endViewGesture() {
   };
   if (typeof document.startViewTransition === "function") {
     try {
-      document.startViewTransition(apply);
+      const transition = document.startViewTransition(apply);
+      activeViewTransition = transition;
+      const clear = () => {
+        if (activeViewTransition === transition) activeViewTransition = null;
+      };
+      transition?.finished?.then(clear, clear);
       return;
     } catch {
       /* fall through to a direct swap */
@@ -1117,7 +1157,7 @@ export function renderView() {
       for (const card of state.board?.cards || []) {
         if (card.type === "sketch") paintSketch(cardElement(card.id), card);
       }
-    }, 140);
+    }, VIEW_SETTLE_MS + 20);
   }
   if (viewportEl) {
     viewportEl.style.backgroundColor = background;
