@@ -21,7 +21,7 @@ import {
 } from "./model.js";
 import { markDirty, state } from "./store.js";
 import { formatCommentTime } from "./time.js";
-import { paintBoardPreview } from "./preview.js";
+import { boardVisualSummary, layoutBoardPreview, paintBoardPreview } from "./preview.js";
 
 let viewportEl = null;
 let worldEl = null;
@@ -545,8 +545,9 @@ function contentFor(card) {
       return `<div class="mn-board-card" data-action="open-board" title="Open board">
         <div class="mn-board-preview" data-role="board-preview"></div>
         <div class="mn-board-meta">
-          <span class="mn-board-meta-icon">${icon("board", 14)}</span>
+          <span class="mn-board-meta-icon" data-role="board-icon">${icon("board", 14)}</span>
           <span class="mn-board-card-title">${escapeHtml(linked?.title || card.title || "Board")}</span>
+          <span class="mn-board-palette" data-role="board-palette"></span>
           <span class="mn-board-count" data-role="board-count"></span>
         </div>
       </div>`;
@@ -922,10 +923,58 @@ export function render(kind = "board") {
     layoutColumns(state.board);
     applyAllGeometry();
     renderConnections();
+    for (const slot of cardsEl.querySelectorAll('[data-role="board-preview"]')) {
+      layoutBoardPreview(slot);
+    }
   });
 }
 
-async function hydrateBoardCards() {
+function updateBoardMetaVisuals(el, doc) {
+  const iconEl = el.querySelector('[data-role="board-icon"]');
+  const paletteEl = el.querySelector('[data-role="board-palette"]');
+  const summary = boardVisualSummary(doc);
+  if (iconEl) {
+    iconEl.classList.remove("has-thumb", "has-tint");
+    iconEl.style.removeProperty("--board-accent");
+    if (summary.coverSrc) {
+      iconEl.classList.add("has-thumb");
+      iconEl.innerHTML = "";
+      const img = document.createElement("img");
+      img.className = "mn-board-meta-thumb";
+      img.alt = "";
+      img.draggable = false;
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.src = summary.coverSrc;
+      img.addEventListener(
+        "error",
+        () => {
+          iconEl.classList.remove("has-thumb");
+          iconEl.innerHTML = icon("board", 14);
+        },
+        { once: true }
+      );
+      iconEl.append(img);
+    } else if (summary.accentColor) {
+      iconEl.classList.add("has-tint");
+      iconEl.style.setProperty("--board-accent", summary.accentColor);
+      iconEl.innerHTML = icon("board", 14);
+    } else {
+      iconEl.innerHTML = icon("board", 14);
+    }
+  }
+  if (paletteEl) {
+    paletteEl.innerHTML = "";
+    for (const hex of summary.palette) {
+      const dot = document.createElement("span");
+      dot.className = "mn-board-swatch";
+      dot.style.background = hex;
+      paletteEl.append(dot);
+    }
+  }
+}
+
+export async function hydrateBoardCards() {
   if (!state.board) return;
   let painted = false;
   let titleChanged = false;
@@ -936,7 +985,14 @@ async function hydrateBoardCards() {
     if (!slot) continue;
     const meta = state.boards.find((entry) => entry.id === card.boardId);
     const stamp = `${card.boardId}:${meta?.updatedAt ?? 0}`;
-    if (slot.dataset.preview === stamp) continue;
+    const sizeStamp = `${slot.clientWidth || Math.round(card.w)}x${slot.clientHeight || Math.round(card.h)}`;
+    if (slot.dataset.preview === stamp) {
+      if (slot.dataset.previewSize !== sizeStamp) {
+        slot.dataset.previewSize = sizeStamp;
+        layoutBoardPreview(slot);
+      }
+      continue;
+    }
     let doc = null;
     const cached = boardPreviewCache.get(card.boardId);
     if (cached && cached.stamp === stamp) doc = cached.doc;
@@ -951,7 +1007,9 @@ async function hydrateBoardCards() {
     }
     if (!slot.isConnected) continue;
     slot.dataset.preview = stamp;
-    paintBoardPreview(slot, doc, { maxScale: 0.12 });
+    slot.dataset.previewSize = sizeStamp;
+    paintBoardPreview(slot, doc, { maxScale: 0.75 });
+    updateBoardMetaVisuals(el, doc);
     const titleEl = el.querySelector(".mn-board-card-title");
     const linkedTitle = meta?.title || doc?.title;
     if (titleEl && linkedTitle) titleEl.textContent = linkedTitle;

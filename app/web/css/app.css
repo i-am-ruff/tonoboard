@@ -1201,13 +1201,14 @@ body.ky-scope {
 .mn-board-preview {
   position: relative;
   flex: 1 1 auto;
-  min-height: 96px;
+  min-height: 132px;
   margin: 6px 6px 0;
   overflow: hidden;
   border-radius: max(0px, calc(var(--ky-radius-control) - 6px));
   background-color: var(--ky-palette-black-5, #fafafa);
   background-image: radial-gradient(circle, var(--ky-palette-stroke, rgba(0, 0, 0, 0.1)) 1px, transparent 1.1px);
   background-size: 10px 10px;
+  box-shadow: inset 0 0 0 1px var(--ky-stroke);
 }
 
 .mn-board-preview.is-empty {
@@ -1227,25 +1228,62 @@ body.ky-scope {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 12px 9px;
+  padding: 8px 10px 9px;
 }
 
 .mn-board-meta-icon {
   display: grid;
   place-items: center;
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
+  overflow: hidden;
   border-radius: 5px;
   background: var(--ky-control);
   color: var(--ky-muted);
 }
 
+.mn-board-meta-icon.has-thumb {
+  box-shadow: inset 0 0 0 1px var(--ky-stroke);
+}
+
+.mn-board-meta-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mn-board-meta-icon.has-tint {
+  background: color-mix(in srgb, var(--board-accent) 26%, var(--ky-control));
+  color: var(--board-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--board-accent) 44%, transparent);
+}
+
 .mn-board-card-title {
   flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mn-board-palette {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.mn-board-palette:empty {
+  display: none;
+}
+
+.mn-board-swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--ky-stroke);
 }
 
 .mn-board-count {
@@ -2438,7 +2476,161 @@ html[data-ky-theme="dark"] .mn-card-section.is-neutral-section {
 
 .mn-project-shape {
   position: absolute;
-  border-radius: 2px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.mn-project-shape-image {
+  background: var(--ky-control-active);
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--ky-palette-black-0, #000) 24%, transparent),
+    inset 0 0 0 1px var(--ky-stroke);
+}
+
+.mn-project-shape-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mn-project-shape-link {
+  background: var(--ky-palette-black-7, #ffffff);
+  box-shadow: inset 0 0 0 1px var(--ky-stroke);
+}
+
+.mn-project-shape-media {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ky-control-active);
+}
+
+.mn-project-shape-color {
+  background: var(--ky-palette-black-7, #ffffff);
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--ky-palette-black-0, #000) 18%, transparent),
+    inset 0 0 0 1px var(--ky-stroke);
+}
+
+.mn-project-shape-swatch {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+}
+
+.mn-project-shape-footer {
+  flex: none;
+  height: 22%;
+  min-height: 2px;
+  max-height: 6px;
+  background: var(--ky-palette-black-7, #ffffff);
+}
+
+.mn-project-shape-section {
+  background: color-mix(in srgb, var(--section-color, #f8d7da) 74%, var(--ky-palette-black-6, #fdfdfd));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--section-color, #f8d7da) 58%, var(--ky-stroke));
+}
+
+html[data-ky-theme="softDark"] .mn-project-shape-section,
+html[data-ky-theme="dark"] .mn-project-shape-section {
+  background: color-mix(in srgb, var(--section-color, #f8d7da) 40%, var(--ky-palette-black-3, #0d0d0d));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--section-color, #f8d7da) 44%, transparent);
+}
+
+.mn-project-shape-column {
+  background: color-mix(in srgb, var(--ky-palette-black-6, #fdfdfd) 65%, transparent);
+  box-shadow: inset 0 0 0 1px var(--ky-line-strong, var(--ky-stroke));
+}
+
+.mn-project-shape-board {
+  background: var(--ky-palette-black-5, #fafafa);
+  box-shadow: inset 0 0 0 1px var(--ky-line-strong, var(--ky-stroke));
+}
+
+.mn-project-shape-card {
+  padding: 3px;
+  background: var(--ky-palette-black-7, #ffffff);
+  box-shadow: inset 0 0 0 1px var(--ky-stroke);
+}
+
+.mn-project-shape-sketch {
+  background: var(--ky-palette-black-7, #ffffff);
+  box-shadow: inset 0 0 0 1px var(--ky-stroke);
+  color: var(--ky-text);
+}
+
+.mn-project-shape-drawing {
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  color: var(--ky-text);
+}
+
+.mn-project-shape-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mn-project-shape-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+
+.mn-project-shape-line {
+  display: block;
+  height: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--ky-muted) 42%, transparent);
+}
+
+.mn-project-shape-line.is-heading {
+  height: 3px;
+  background: color-mix(in srgb, var(--ky-text) 52%, transparent);
+}
+
+.mn-project-shape-todo-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.mn-project-shape-dot {
+  flex: none;
+  width: 2.5px;
+  height: 2.5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--ky-accent) 65%, transparent);
+}
+
+.mn-project-shape-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1px;
+  width: 100%;
+  height: 100%;
+}
+
+.mn-project-shape-grid span {
+  border-radius: 1px;
+  background: var(--ky-control);
+}
+
+.mn-project-shape.is-compact {
+  padding: 0;
+}
+
+.mn-project-shape.is-compact .mn-project-shape-footer,
+.mn-project-shape.is-compact .mn-project-shape-lines,
+.mn-project-shape.is-compact .mn-project-shape-grid {
+  display: none;
 }
 
 .mn-project-meta {

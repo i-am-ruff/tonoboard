@@ -4,7 +4,7 @@ import { initAutoBackup } from "./auto-backup.js";
 import { initAuth } from "./auth.js";
 import { initInteractions } from "./interact.js";
 import { initExternalLinks } from "./external-links.js";
-import { initRender, render, renderSelection, renderView } from "./render.js";
+import { hydrateBoardCards, initRender, render, renderSelection, renderView } from "./render.js";
 import { initSettings } from "./settings.js";
 import { initDeepLinks } from "./deep-links.js";
 import { initUpdateUI } from "./update-ui.js";
@@ -92,6 +92,7 @@ async function boot() {
 
   subscribe((kind) => {
     if (kind === "board" || kind === "geometry") render(kind);
+    else if (kind === "boards") void hydrateBoardCards();
     else if (kind === "view") renderView();
     else if (kind === "selection") renderSelection();
     if (kind === "board") {
