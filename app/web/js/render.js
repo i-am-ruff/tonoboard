@@ -32,7 +32,7 @@ let lastPaintZoom = 1;
 // idle beat and the exact CSS zoom is applied once, so text is crisp again at rest.
 let viewGestureActive = false;
 let viewSettleTimer = 0;
-let viewSettleSuspended = false;
+const viewSettleHolds = new Set();
 let viewSettleGen = 0;
 let activeViewTransition = null;
 let lastViewSignature = "";
@@ -1060,18 +1060,18 @@ export function cancelViewTransition() {
   }
 }
 
-export function suspendViewSettle() {
-  viewSettleSuspended = true;
+export function suspendViewSettle(reason = "gesture") {
+  viewSettleHolds.add(reason);
   clearTimeout(viewSettleTimer);
   viewSettleTimer = 0;
   cancelViewTransition();
 }
 
-export function resumeViewSettle() {
-  viewSettleSuspended = false;
-  if (!viewGestureActive) return;
+export function resumeViewSettle(reason = "gesture", delayMs = VIEW_SETTLE_MS) {
+  viewSettleHolds.delete(reason);
+  if (!viewGestureActive || viewSettleHolds.size > 0) return;
   clearTimeout(viewSettleTimer);
-  viewSettleTimer = window.setTimeout(endViewGesture, VIEW_SETTLE_MS);
+  viewSettleTimer = window.setTimeout(endViewGesture, delayMs);
 }
 
 export function beginViewGesture() {
@@ -1079,21 +1079,21 @@ export function beginViewGesture() {
   viewGestureActive = true;
   clearTimeout(viewSettleTimer);
   viewSettleTimer = 0;
-  if (!viewSettleSuspended) {
+  if (viewSettleHolds.size === 0) {
     viewSettleTimer = window.setTimeout(endViewGesture, VIEW_SETTLE_MS);
   }
 }
 
 function endViewGesture() {
   viewSettleTimer = 0;
-  if (!viewGestureActive || viewSettleSuspended) return;
+  if (!viewGestureActive || viewSettleHolds.size > 0) return;
   const gen = ++viewSettleGen;
   // Settling swaps the composited transform for the exact CSS zoom, which re-rasterises the board.
   // Chromium can show one frame with the old raster and the new zoom together, which reads as a
   // flicker; a short view transition crossfades the old and new paint instead. Browsers without the
   // API (WebKitGTK always paints with the transform) simply swap.
   const apply = () => {
-    if (viewSettleSuspended || gen !== viewSettleGen) return;
+    if (viewSettleHolds.size > 0 || gen !== viewSettleGen) return;
     viewGestureActive = false;
     const root = document.documentElement;
     root.classList.add("is-view-settling");

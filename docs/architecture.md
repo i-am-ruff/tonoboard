@@ -89,8 +89,9 @@ raster and the new zoom together, which reads as a flicker; when the browser sup
 inside `document.startViewTransition()` and the 110 ms crossfade hides the re-raster, with transitions
 disabled for the swap frames (`html.is-view-settling`). The `::view-transition` pseudo-element layer
 uses `pointer-events: none`, active transitions are skipped synchronously on the first `pointerdown`
-or `wheel` event, and zoom settling is suspended while a pan or drag gesture is active so middle-mouse
-panning and consecutive wheel zooms never get swallowed or skipped. Measurements that divide a client rect by the zoom, or read a scroll height
+or `wheel` event, zoom settling is held while `Ctrl`/`Meta` or a pan/drag gesture is active, and the
+non-passive capturing `wheel` listener is registered on `window` so Chromium's compositor never drops
+`Ctrl+wheel` events over cards or text inputs inside the `0x0` transformed world container. Measurements that divide a client rect by the zoom, or read a scroll height
 that CSS zoom would scale, use `usesTransformZoom()` so they stay correct in both paint modes. Because
 the view is written once per frame, `localStorage` persistence of the view is debounced (250 ms)
 instead of writing on every wheel event.

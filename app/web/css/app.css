@@ -297,6 +297,7 @@ body.ky-scope {
   overflow: hidden;
   /* clip (not hidden) so programmatic scrollIntoView or wheel cannot shift the canvas origin */
   overflow: clip;
+  overscroll-behavior: none;
   cursor: default;
   background-color: var(--ky-palette-black-2, #f0f0f0);
   background-image: radial-gradient(circle, var(--ky-palette-stroke-strong, rgba(0, 0, 0, 0.14)) 1px, transparent 1.2px);

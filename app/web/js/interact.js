@@ -115,7 +115,12 @@ export function initInteractions(refs) {
   window.addEventListener("pointermove", onPointerMove);
   window.addEventListener("pointerup", onPointerUp);
   window.addEventListener("pointercancel", onPointerCancel);
-  viewportEl.addEventListener("wheel", onWheel, { passive: false });
+  // Register a global non-passive capturing wheel listener on window so Chromium sets its
+  // document-wide blocking wheel handler. Attaching only to #viewport leaves cards/inputs inside
+  // the 0x0 transformed #world layer vulnerable to compositor wheel-latching drops on Ctrl+wheel.
+  window.addEventListener("wheel", onWheel, { passive: false, capture: true });
+  window.addEventListener("keydown", onZoomModifierKeyDown, true);
+  window.addEventListener("keyup", onZoomModifierKeyUp, true);
   viewportEl.addEventListener("dblclick", onViewportDblClick);
   cardsEl.addEventListener("dblclick", onCardDblClick);
   cardsEl.addEventListener("input", onInput);
@@ -135,11 +140,15 @@ export function initInteractions(refs) {
   window.addEventListener("blur", () => {
     spaceHeld = false;
     viewportEl.classList.remove("is-space");
+    resumeViewSettle("ctrl", 80);
     cancelActiveGesture();
     saveNow();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) saveNow();
+    if (document.hidden) {
+      resumeViewSettle("ctrl", 80);
+      saveNow();
+    }
   });
 
   document.addEventListener("pointerdown", (event) => {
@@ -1613,6 +1622,48 @@ let wheelFrame = 0;
 let wheelPan = null;
 let wheelZoom = null;
 
+function onZoomModifierKeyDown(event) {
+  if (event.key === "Control" || event.key === "Meta") {
+    suspendViewSettle("ctrl");
+  }
+}
+
+function onZoomModifierKeyUp(event) {
+  if ((event.key === "Control" || event.key === "Meta") && !event.ctrlKey && !event.metaKey) {
+    resumeViewSettle("ctrl", 80);
+  }
+}
+
+function wheelTargetsViewport(event) {
+  if (!viewportEl) return false;
+  const appEl = document.getElementById("app");
+  if (appEl?.hidden) return false;
+  const target = event.target instanceof Node ? event.target : null;
+  if (target && viewportEl.contains(target)) return true;
+  // If a hovered card was replaced or a transition was active under a stationary cursor, Chromium
+  // can target document/html/body. Recover via viewport geometry unless an overlay sits on top.
+  if (
+    target &&
+    target !== document &&
+    target !== document.documentElement &&
+    target !== document.body
+  ) {
+    return false;
+  }
+  const rect = viewportEl.getBoundingClientRect();
+  if (
+    event.clientX < rect.left ||
+    event.clientX > rect.right ||
+    event.clientY < rect.top ||
+    event.clientY > rect.bottom
+  ) {
+    return false;
+  }
+  const hit = document.elementFromPoint(event.clientX, event.clientY);
+  if (!hit) return true;
+  return viewportEl.contains(hit) || hit === document.documentElement || hit === document.body;
+}
+
 function wheelPixels(delta, mode) {
   if (mode === 1) return delta * 32;
   if (mode === 2) return delta * 400;
@@ -1620,10 +1671,11 @@ function wheelPixels(delta, mode) {
 }
 
 function onWheel(event) {
-  if (!state.board) return;
+  if (!state.board || !wheelTargetsViewport(event)) return;
   if (event.ctrlKey || event.metaKey) {
-    // Ctrl/⌘ + wheel is the board zoom gesture, even over an inner scroller.
+    // Ctrl/⌘ + wheel is the board zoom gesture, even over cards, text inputs or inner scrollers.
     event.preventDefault();
+    event.stopPropagation();
     const deltaY = wheelPixels(event.deltaY, event.deltaMode);
     if (!deltaY) return;
     // Reset the settle timer and skip any running view transition synchronously on the raw wheel
@@ -1637,8 +1689,10 @@ function onWheel(event) {
     if (!wheelFrame) wheelFrame = requestAnimationFrame(applyWheelView);
     return;
   }
+  resumeViewSettle("ctrl");
   // A card content that can still scroll takes the wheel; the board only pans once it cannot.
-  if (scrollableAncestor(event.target, event.deltaX, event.deltaY)) return;
+  const target = event.target instanceof Node ? event.target : viewportEl;
+  if (scrollableAncestor(target, event.deltaX, event.deltaY)) return;
   event.preventDefault();
   cancelViewTransition();
   if (!wheelPan) wheelPan = { dx: 0, dy: 0 };

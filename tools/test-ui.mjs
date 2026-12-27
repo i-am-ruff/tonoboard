@@ -2675,9 +2675,30 @@ await page.mouse.move(panStart.x, panStart.y);
 await page.keyboard.down("Control");
 await page.mouse.wheel(0, -180);
 await page.keyboard.up("Control");
-// Wait into the 260ms–370ms view-transition settle window, then zoom twice in a row and verify
-// neither wheel zoom is swallowed by the crossfade.
-await page.waitForTimeout(285);
+// Hold Ctrl continuously across pauses over a card and verify every wheel zoom registers without
+// triggering a premature settle swap or losing the wheel target.
+const cardZoomBox = await page.locator(".mn-card").first().boundingBox();
+if (cardZoomBox) {
+  await page.mouse.move(cardZoomBox.x + cardZoomBox.width / 2, cardZoomBox.y + cardZoomBox.height / 2);
+}
+await page.keyboard.down("Control");
+const zoomHeldStart = await page.evaluate(() => import("./js/store.js").then((s) => s.state.view.zoom));
+await page.mouse.wheel(0, -120);
+await page.waitForTimeout(320);
+const zoomHeldFirst = await page.evaluate(() => import("./js/store.js").then((s) => s.state.view.zoom));
+await page.mouse.wheel(0, -120);
+await page.waitForTimeout(40);
+const zoomHeldSecond = await page.evaluate(() => import("./js/store.js").then((s) => s.state.view.zoom));
+await page.keyboard.up("Control");
+check(
+  "Held Ctrl+wheel over a card never skips after pausing",
+  zoomHeldFirst > zoomHeldStart + 0.05 && zoomHeldSecond > zoomHeldFirst + 0.05,
+  `${zoomHeldStart.toFixed(2)} -> ${zoomHeldFirst.toFixed(2)} -> ${zoomHeldSecond.toFixed(2)}`
+);
+// Wait into the 80ms–190ms view-transition settle window after releasing Ctrl, then zoom twice
+// in a row and verify neither wheel zoom is swallowed by the crossfade.
+await page.mouse.move(panStart.x, panStart.y);
+await page.waitForTimeout(105);
 const zoomBeforeBurst = await page.evaluate(() => import("./js/store.js").then((s) => s.state.view.zoom));
 await page.keyboard.down("Control");
 await page.mouse.wheel(0, -120);
@@ -2692,8 +2713,8 @@ check(
   zoomAfterFirstBurst > zoomBeforeBurst + 0.05 && zoomAfterSecondBurst > zoomAfterFirstBurst + 0.05,
   `${zoomBeforeBurst.toFixed(2)} -> ${zoomAfterFirstBurst.toFixed(2)} -> ${zoomAfterSecondBurst.toFixed(2)}`
 );
-// Wait into the view-transition settle window again, then middle-drag immediately.
-await page.waitForTimeout(285);
+// Wait into the settle crossfade again, then middle-drag immediately.
+await page.waitForTimeout(105);
 const viewAfterWheelZoom = await page.evaluate(() =>
   import("./js/store.js").then((s) => ({ x: s.state.view.x, y: s.state.view.y }))
 );
