@@ -73,7 +73,7 @@ import { createTemplateFromSelection, openTemplateLibrary } from "./templates.js
 import { openWorkspacePopover } from "./workspace-mode.js";
 import { icon } from "./icons.js";
 import { CARD_ASPECTS, columnChildren, createCard, getCard, layoutColumns, TYPE_LABELS } from "./model.js";
-import { beginViewGesture, cancelViewTransition, cardElement, renderView } from "./render.js";
+import { beginViewGesture, cardElement, renderView } from "./render.js";
 import { clearDropPreview, previewDrop } from "./drop-preview.js";
 import {
   canRedo,
@@ -1237,7 +1237,6 @@ function wireZoom() {
     if (action === "in") zoomBy(1.2);
     else if (action === "out") zoomBy(1 / 1.2);
     else {
-      cancelViewTransition();
       state.view.zoom = 1;
       notify("view");
       renderView();
@@ -1693,7 +1692,6 @@ function onShortcut(event) {
   }
   if (mod && event.key === "0") {
     event.preventDefault();
-    cancelViewTransition();
     state.view.zoom = 1;
     notify("view");
     renderView();

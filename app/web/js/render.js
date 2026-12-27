@@ -33,8 +33,6 @@ let lastPaintZoom = 1;
 let viewGestureActive = false;
 let viewSettleTimer = 0;
 const viewSettleHolds = new Set();
-let viewSettleGen = 0;
-let activeViewTransition = null;
 let lastViewSignature = "";
 const VIEW_SETTLE_MS = 260;
 const boardPreviewCache = new Map();
@@ -1048,23 +1046,10 @@ function rebuildCards() {
   }
 }
 
-export function cancelViewTransition() {
-  viewSettleGen += 1;
-  if (!activeViewTransition) return;
-  const current = activeViewTransition;
-  activeViewTransition = null;
-  try {
-    current.skipTransition();
-  } catch {
-    /* transition may already have finished */
-  }
-}
-
 export function suspendViewSettle(reason = "gesture") {
   viewSettleHolds.add(reason);
   clearTimeout(viewSettleTimer);
   viewSettleTimer = 0;
-  cancelViewTransition();
 }
 
 export function resumeViewSettle(reason = "gesture", delayMs = VIEW_SETTLE_MS) {
@@ -1075,7 +1060,6 @@ export function resumeViewSettle(reason = "gesture", delayMs = VIEW_SETTLE_MS) {
 }
 
 export function beginViewGesture() {
-  cancelViewTransition();
   viewGestureActive = true;
   clearTimeout(viewSettleTimer);
   viewSettleTimer = 0;
@@ -1087,35 +1071,16 @@ export function beginViewGesture() {
 function endViewGesture() {
   viewSettleTimer = 0;
   if (!viewGestureActive || viewSettleHolds.size > 0) return;
-  const gen = ++viewSettleGen;
-  // Settling swaps the composited transform for the exact CSS zoom, which re-rasterises the board.
-  // Chromium can show one frame with the old raster and the new zoom together, which reads as a
-  // flicker; a short view transition crossfades the old and new paint instead. Browsers without the
-  // API (WebKitGTK always paints with the transform) simply swap.
-  const apply = () => {
-    if (viewSettleHolds.size > 0 || gen !== viewSettleGen) return;
-    viewGestureActive = false;
-    const root = document.documentElement;
-    root.classList.add("is-view-settling");
-    renderView();
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => root.classList.remove("is-view-settling"));
-    });
-  };
-  if (typeof document.startViewTransition === "function") {
-    try {
-      const transition = document.startViewTransition(apply);
-      activeViewTransition = transition;
-      const clear = () => {
-        if (activeViewTransition === transition) activeViewTransition = null;
-      };
-      transition?.finished?.then(clear, clear);
-      return;
-    } catch {
-      /* fall through to a direct swap */
-    }
-  }
-  apply();
+  // Swap directly inside is-view-settling (without document.startViewTransition). Chromium
+  // suppresses and retargets pointer input during a view transition's capture phase, which
+  // caused immediate middle-mouse drags and wheel zooms right after zooming to be dropped.
+  viewGestureActive = false;
+  const root = document.documentElement;
+  root.classList.add("is-view-settling");
+  renderView();
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => root.classList.remove("is-view-settling"));
+  });
 }
 
 export function renderView() {

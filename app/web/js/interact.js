@@ -28,7 +28,6 @@ import {
 } from "./model.js";
 import {
   beginViewGesture,
-  cancelViewTransition,
   cardElement,
   connectionGeometry,
   refreshCard,
@@ -76,6 +75,7 @@ let viewportEl = null;
 let cardsEl = null;
 let gesture = null;
 let spaceHeld = false;
+let ignoreMiddleUntilRelease = false;
 let dragUI = null;
 let dragEndedAt = 0;
 
@@ -90,6 +90,9 @@ export function initInteractions(refs) {
   viewportEl = refs.viewport;
   cardsEl = refs.cards;
 
+  // Capture middle-mouse and Space+left pan at window level so retargeted/detached DOM nodes or
+  // child controls inside cards never swallow pan startup.
+  window.addEventListener("pointerdown", onWindowPointerDown, true);
   viewportEl.addEventListener("pointerdown", onPointerDown);
   // Prevent Windows Chromium/WebView2 middle-click autoscroll on the board, and suppress
   // GTK/WebKitGTK primary-selection paste on middle click in editable fields.
@@ -98,7 +101,7 @@ export function initInteractions(refs) {
     (event) => {
       if (event.button !== 1) return;
       if (
-        (event.target?.closest?.(".mn-viewport") && !event.target?.closest?.(".mn-zoom")) ||
+        (eventTargetsViewport(event) && !event.target?.closest?.(".mn-zoom")) ||
         event.target?.closest?.(
           'input, textarea, [contenteditable="true"], [contenteditable=""]'
         )
@@ -108,9 +111,13 @@ export function initInteractions(refs) {
     },
     true
   );
-  viewportEl.addEventListener("auxclick", (event) => {
-    if (event.button === 1) event.preventDefault();
-  });
+  window.addEventListener(
+    "auxclick",
+    (event) => {
+      if (event.button === 1 && eventTargetsViewport(event)) event.preventDefault();
+    },
+    true
+  );
   viewportEl.addEventListener("mousedown", onViewportMouseDown);
   window.addEventListener("pointermove", onPointerMove);
   window.addEventListener("pointerup", onPointerUp);
@@ -139,6 +146,7 @@ export function initInteractions(refs) {
   window.addEventListener("keyup", onWindowKeyUp);
   window.addEventListener("blur", () => {
     spaceHeld = false;
+    ignoreMiddleUntilRelease = false;
     viewportEl.classList.remove("is-space");
     resumeViewSettle("ctrl", 80);
     cancelActiveGesture();
@@ -300,12 +308,31 @@ function onViewportMouseDown(event) {
   }
 }
 
+function onWindowPointerDown(event) {
+  if (event.button === 1) {
+    if (!state.board || !eventTargetsViewport(event) || event.target?.closest?.(".mn-zoom")) {
+      ignoreMiddleUntilRelease = true;
+      return;
+    }
+    ignoreMiddleUntilRelease = false;
+    event.preventDefault();
+    event.stopPropagation();
+    beginPan(event);
+    return;
+  }
+  if (event.button === 0 && spaceHeld) {
+    if (!state.board || !eventTargetsViewport(event) || event.target?.closest?.(".mn-zoom")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    beginPan(event);
+  }
+}
+
 function onPointerDown(event) {
   if (!state.board) return;
-  cancelViewTransition();
   if (event.target.closest(".mn-zoom")) return;
-  // Middle-drag and Space+drag pan must register immediately anywhere on the board, including
-  // over scrollbars, tables, kanban rows, connections, and while another tool is active.
+  // Middle-drag and Space+drag pan are handled in capture phase on window; keep a fallback here
+  // in case a synthetic event is dispatched directly on viewportEl.
   if (event.button === 1 || (event.button === 0 && spaceHeld)) {
     event.preventDefault();
     beginPan(event);
@@ -594,7 +621,26 @@ function beginMarquee(event) {
 }
 
 function onPointerMove(event) {
-  if (!gesture) return;
+  const hasButtons = typeof event.buttons === "number";
+  if (hasButtons && (event.buttons & 4) === 0) {
+    ignoreMiddleUntilRelease = false;
+  }
+  if (!gesture) {
+    // Recovery path: if middle mouse is physically held while moving over the board (for example
+    // a chorded button press where Pointer Events fires pointermove instead of pointerdown),
+    // engage panning on the first movement frame rather than dropping the drag.
+    if (
+      state.board &&
+      !ignoreMiddleUntilRelease &&
+      hasButtons &&
+      (event.buttons & 4) !== 0 &&
+      eventTargetsViewport(event) &&
+      !event.target?.closest?.(".mn-zoom")
+    ) {
+      beginPan(event);
+    }
+    return;
+  }
   switch (gesture.type) {
     case "draw": {
       const point = worldOf(event);
@@ -609,6 +655,10 @@ function onPointerMove(event) {
       break;
     }
     case "pan": {
+      if (event.pointerType === "mouse" && hasButtons && (event.buttons & 5) === 0) {
+        onPointerUp({ button: 1 });
+        return;
+      }
       state.view.x = gesture.viewX + (event.clientX - gesture.startX);
       state.view.y = gesture.viewY + (event.clientY - gesture.startY);
       notify("view");
@@ -955,6 +1005,7 @@ function syncColumnChildren() {
 }
 
 function onPointerCancel() {
+  ignoreMiddleUntilRelease = false;
   cancelActiveGesture();
 }
 
@@ -1005,6 +1056,7 @@ function cancelActiveGesture() {
 }
 
 function onPointerUp(event) {
+  if (!event || event.button === 1) ignoreMiddleUntilRelease = false;
   if (!gesture) return;
   if (gesture.type === "pan" && event && event.button !== 1 && event.button !== 0) return;
   if (gesture.type === "kanban-item") {
@@ -1634,13 +1686,13 @@ function onZoomModifierKeyUp(event) {
   }
 }
 
-function wheelTargetsViewport(event) {
+function eventTargetsViewport(event) {
   if (!viewportEl) return false;
   const appEl = document.getElementById("app");
   if (appEl?.hidden) return false;
   const target = event.target instanceof Node ? event.target : null;
   if (target && viewportEl.contains(target)) return true;
-  // If a hovered card was replaced or a transition was active under a stationary cursor, Chromium
+  // If a hovered card was replaced or input was retargeted under a stationary cursor, Chromium
   // can target document/html/body. Recover via viewport geometry unless an overlay sits on top.
   if (
     target &&
@@ -1671,15 +1723,13 @@ function wheelPixels(delta, mode) {
 }
 
 function onWheel(event) {
-  if (!state.board || !wheelTargetsViewport(event)) return;
+  if (!state.board || !eventTargetsViewport(event)) return;
   if (event.ctrlKey || event.metaKey) {
     // Ctrl/⌘ + wheel is the board zoom gesture, even over cards, text inputs or inner scrollers.
     event.preventDefault();
     event.stopPropagation();
     const deltaY = wheelPixels(event.deltaY, event.deltaMode);
     if (!deltaY) return;
-    // Reset the settle timer and skip any running view transition synchronously on the raw wheel
-    // event so consecutive notches never race with endViewGesture or get swallowed by the crossfade.
     beginViewGesture();
     const rect = viewportEl.getBoundingClientRect();
     if (!wheelZoom) wheelZoom = { factor: 1, px: 0, py: 0 };
@@ -1694,7 +1744,6 @@ function onWheel(event) {
   const target = event.target instanceof Node ? event.target : viewportEl;
   if (scrollableAncestor(target, event.deltaX, event.deltaY)) return;
   event.preventDefault();
-  cancelViewTransition();
   if (!wheelPan) wheelPan = { dx: 0, dy: 0 };
   wheelPan.dx -= wheelPixels(event.deltaX, event.deltaMode);
   wheelPan.dy -= wheelPixels(event.deltaY, event.deltaMode);

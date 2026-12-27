@@ -5843,21 +5843,6 @@ html.is-view-settling .mn-world * {
   animation-delay: 0ms !important;
 }
 
-/* Keep the settle crossfade short: it covers the raster swap, it is not a scene transition.
- * Pointer events pass through the transition layer so pan/drag gestures register immediately. */
-::view-transition,
-::view-transition-group(*),
-::view-transition-image-pair(*),
-::view-transition-old(*),
-::view-transition-new(*) {
-  pointer-events: none;
-}
-
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 110ms;
-}
-
 /* Pressed feedback for compact controls that do not define their own active state. */
 .mn-app :is(
   .mn-tool,
