@@ -35,6 +35,7 @@
           <button type="button" class="mn-icon-btn" id="redo-btn" title="Redo (Ctrl+Shift+Z)" disabled></button>
           <span class="mn-topbar-sep"></span>
           <span class="mn-comment-count" id="comment-count" title="Comment cards"></span>
+          <button type="button" class="mn-icon-btn" id="inspiration-btn" title="Inspiration &amp; More like this (Ctrl+Shift+I)" aria-label="Inspiration panel"></button>
           <button type="button" class="mn-icon-btn" id="notification-btn" title="Notifications"></button>
           <button type="button" class="mn-icon-btn" id="help-btn" title="Keyboard shortcuts"></button>
           <button type="button" class="mn-icon-btn" id="theme-btn" title="Toggle theme"></button>
@@ -79,6 +80,13 @@
             <button type="button" class="mn-zoom-btn" data-zoom="in" title="Zoom in">+</button>
             <button type="button" class="mn-zoom-btn" data-zoom="reset" title="Reset zoom">1:1</button>
           </div>
+
+          <aside
+            class="mn-inspiration"
+            id="inspiration-panel"
+            aria-label="Inspiration &amp; Visual References"
+            hidden
+          ></aside>
         </div>
       </div>
     </div>

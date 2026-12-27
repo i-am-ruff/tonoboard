@@ -137,6 +137,19 @@ export function canRedo() {
 
 // ---------------------------------------------------------------- selections
 
+let activeContextTimer = 0;
+
+function scheduleActiveContextSync() {
+  if (resetInProgress) return;
+  clearTimeout(activeContextTimer);
+  activeContextTimer = setTimeout(() => {
+    activeContextTimer = 0;
+    const boardId = state.board?.id || null;
+    const selected = [...state.selection];
+    void bridge.setActiveContext(boardId, selected);
+  }, 140);
+}
+
 export function selectedCards() {
   if (!state.board) return [];
   return state.board.cards.filter((card) => state.selection.has(card.id));
@@ -145,18 +158,83 @@ export function selectedCards() {
 export function setSelection(ids) {
   state.selection = new Set(ids);
   notify("selection");
+  scheduleActiveContextSync();
 }
 
 export function toggleSelection(id) {
   if (state.selection.has(id)) state.selection.delete(id);
   else state.selection.add(id);
   notify("selection");
+  scheduleActiveContextSync();
 }
 
 export function clearSelection() {
   if (!state.selection.size) return;
   state.selection.clear();
   notify("selection");
+  scheduleActiveContextSync();
+}
+
+// ------------------------------------------------------------------ live MCP sync
+
+let externalSyncTimer = 0;
+let externalSyncInFlight = false;
+
+export function startExternalSync() {
+  if (!bridge.hasTauri || externalSyncTimer) return;
+  externalSyncTimer = setInterval(async () => {
+    if (
+      externalSyncInFlight ||
+      resetInProgress ||
+      saveInFlight ||
+      !state.loaded ||
+      !state.board ||
+      state.dirty ||
+      state.editing ||
+      state.conflict ||
+      state.readOnly ||
+      document.visibilityState !== "visible"
+    ) {
+      return;
+    }
+    const boardId = state.board.id;
+    const localBase = Number(state.baseUpdatedAt || 0);
+    externalSyncInFlight = true;
+    try {
+      const remoteUpdatedAt = await bridge.getBoardUpdatedAt(boardId);
+      if (
+        typeof remoteUpdatedAt === "number" &&
+        Number.isFinite(remoteUpdatedAt) &&
+        remoteUpdatedAt > localBase &&
+        state.board?.id === boardId &&
+        !state.dirty &&
+        !saveInFlight &&
+        !state.editing
+      ) {
+        const raw = await bridge.loadBoard(boardId);
+        if (!raw || state.board?.id !== boardId || state.dirty || state.editing) return;
+        const doc = JSON.parse(raw);
+        if (!Array.isArray(doc.trash)) doc.trash = [];
+        const keepView = { ...state.view };
+        const validIds = new Set((doc.cards || []).map((card) => card.id));
+        const keptSelection = [...state.selection].filter((id) => validIds.has(id));
+        state.board = doc;
+        state.baseUpdatedAt = Number.isFinite(doc.updatedAt) ? doc.updatedAt : remoteUpdatedAt;
+        state.view = keepView;
+        state.selection = new Set(keptSelection);
+        notify("board");
+        notify("selection");
+        void refreshBoards();
+        window.dispatchEvent(
+          new CustomEvent("mn:toast", { detail: { message: "Board updated externally" } })
+        );
+      }
+    } catch {
+      /* retry on next tick */
+    } finally {
+      externalSyncInFlight = false;
+    }
+  }, 1200);
 }
 
 // ------------------------------------------------------------------ saving
@@ -476,6 +554,7 @@ export async function openBoard(id, { flush = true } = {}) {
   notify("view");
   notify("history");
   state.viewDirty = false;
+  scheduleActiveContextSync();
   await refreshBoards();
   return doc;
 }
@@ -520,6 +599,7 @@ export async function createBoard(title = "Untitled board", { withWelcome = fals
   notify("view");
   notify("history");
   state.viewDirty = false;
+  scheduleActiveContextSync();
   await refreshBoards();
   return doc;
 }

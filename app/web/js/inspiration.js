@@ -1,0 +1,1057 @@
+// Pinterest-inspired right-side Inspiration Plaque & Visual Reference Drawer.
+// Shows the selected board image with extracted mood palette, editable style tags (shared with MCP),
+// and a scrollable "More like this" masonry feed across local reference folders, Are.na v3
+// curated channels & block-connection graphs, Art Institute of Chicago color-matched art, and Openverse.
+
+import { freeSpot } from "./actions.js";
+import * as bridge from "./bridge.js";
+import { colorNameForHex } from "./color-names.js";
+import { openLinkUrl } from "./external-links.js";
+import { icon } from "./icons.js";
+import { createCard, getCard, maxZ } from "./model.js";
+import { resolvePreviewMediaSrc } from "./preview.js";
+import { worldPointFromEvent } from "./render.js";
+import { checkpoint, markDirty, selectedCards, setSelection, state, subscribe } from "./store.js";
+import { toast } from "./ui.js";
+
+const AUTO_OPEN_KEY = "ky.inspiration.autoOpen";
+const SOURCES = [
+  { key: "similar", label: "More like this" },
+  { key: "arena", label: "Are.na" },
+  { key: "museum", label: "Art" },
+  { key: "openverse", label: "Photos" },
+  { key: "local", label: "Local" },
+];
+const STARTER_VIBES = [
+  "dark fantasy architecture",
+  "brutalist concrete fog",
+  "moody cinema lighting",
+  "editorial poster layout",
+  "botanical watercolor",
+  "character costume silhouette",
+];
+
+let panelEl = null;
+let triggerBtn = null;
+let open = false;
+let userDismissed = false;
+let autoOpen = readAutoOpen();
+let activeSource = "similar";
+let customQuery = "";
+let settingsOpen = false;
+let loading = false;
+let searchToken = 0;
+let analysisToken = 0;
+let lastBoardId = null;
+let lastSeedCardId = null;
+let seedAnalysis = null;
+let feedItems = [];
+let feedEffectiveQuery = "";
+let feedSourcesUsed = [];
+let feedWarnings = [];
+let pivotStack = [];
+let refFolders = [];
+let arenaTokenConfigured = false;
+let dragState = null;
+let recentlyAdded = new Set();
+
+function readAutoOpen() {
+  try {
+    const raw = localStorage.getItem(AUTO_OPEN_KEY);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+  } catch {
+    /* ignore */
+  }
+  return bridge.hasTauri;
+}
+
+function storeAutoOpen(value) {
+  autoOpen = Boolean(value);
+  try {
+    localStorage.setItem(AUTO_OPEN_KEY, autoOpen ? "true" : "false");
+  } catch {
+    /* ignore */
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function selectedVisualCard() {
+  if (!state.board) return null;
+  const cards = selectedCards();
+  if (cards.length !== 1) return null;
+  const card = cards[0];
+  if (card.type === "image" && card.src) return card;
+  if (card.type === "link" && card.headerImage) return card;
+  return null;
+}
+
+function cardImageSrc(card) {
+  if (!card) return "";
+  return card.type === "image" ? card.src || "" : card.headerImage || "";
+}
+
+function currentPivot() {
+  return pivotStack.length ? pivotStack[pivotStack.length - 1] : null;
+}
+
+function syncButtonState() {
+  if (triggerBtn) {
+    triggerBtn.classList.toggle("is-active", open);
+    triggerBtn.setAttribute("aria-pressed", open ? "true" : "false");
+  }
+}
+
+export function isInspirationOpen() {
+  return open;
+}
+
+export function openInspiration({ cardId = null, focusSearch = false } = {}) {
+  if (!panelEl) return;
+  userDismissed = false;
+  open = true;
+  panelEl.hidden = false;
+  syncButtonState();
+  if (cardId && state.board) {
+    const card = getCard(state.board, cardId);
+    if (card) {
+      setSelection([card.id]);
+      pivotStack = [];
+      customQuery = "";
+      void refreshForCurrentContext({ force: true });
+    }
+  } else {
+    void refreshForCurrentContext({ force: !feedItems.length && !loading });
+  }
+  renderPanel();
+  if (focusSearch) {
+    requestAnimationFrame(() => panelEl?.querySelector("[data-insp-search]")?.focus());
+  }
+}
+
+export function closeInspiration({ dismissed = true } = {}) {
+  if (!panelEl) return;
+  open = false;
+  if (dismissed) userDismissed = true;
+  panelEl.hidden = true;
+  syncButtonState();
+}
+
+export function toggleInspiration() {
+  if (open) closeInspiration({ dismissed: true });
+  else openInspiration();
+}
+
+export function initInspiration({ panel, button } = {}) {
+  panelEl = panel || document.getElementById("inspiration-panel");
+  triggerBtn = button || document.getElementById("inspiration-btn");
+  if (!panelEl) return;
+
+  if (triggerBtn) {
+    triggerBtn.innerHTML = icon("sparkle", 16);
+    triggerBtn.addEventListener("click", () => toggleInspiration());
+    syncButtonState();
+  }
+
+  panelEl.addEventListener("click", onPanelClick);
+  panelEl.addEventListener("change", onPanelChange);
+  panelEl.addEventListener("keydown", onPanelKeyDown);
+  panelEl.addEventListener("pointerdown", onPanelPointerDown);
+  window.addEventListener("pointermove", onWindowPointerMove);
+  window.addEventListener("pointerup", onWindowPointerUp);
+  window.addEventListener("pointercancel", cancelTileDrag);
+  window.addEventListener("mn:open-inspiration", (event) => {
+    openInspiration({ cardId: event.detail?.cardId || null });
+  });
+
+  subscribe((kind) => {
+    if (kind === "board") {
+      if (state.board?.id !== lastBoardId) {
+        lastBoardId = state.board?.id || null;
+        lastSeedCardId = null;
+        pivotStack = [];
+        seedAnalysis = null;
+      }
+      if (open) {
+        void refreshForCurrentContext({ force: false });
+        renderPanel();
+      }
+    } else if (kind === "selection") {
+      onSelectionChanged();
+    }
+  });
+
+  void refreshSettingsData();
+}
+
+async function refreshSettingsData() {
+  try {
+    refFolders = await bridge.listReferenceFolders();
+    arenaTokenConfigured = await bridge.getArenaTokenStatus();
+  } catch {
+    refFolders = [];
+    arenaTokenConfigured = false;
+  }
+  if (open && settingsOpen) renderPanel();
+}
+
+function onSelectionChanged() {
+  const card = selectedVisualCard();
+  if (card) {
+    const changed = card.id !== lastSeedCardId;
+    if (autoOpen && !userDismissed && !open) {
+      open = true;
+      panelEl.hidden = false;
+      syncButtonState();
+    }
+    if (open && changed) {
+      lastSeedCardId = card.id;
+      pivotStack = [];
+      customQuery = "";
+      seedAnalysis = null;
+      void refreshForCurrentContext({ force: true });
+      renderPanel();
+    }
+  } else if (open) {
+    lastSeedCardId = null;
+    if (!pivotStack.length) {
+      seedAnalysis = null;
+      renderPanel();
+    }
+  }
+}
+
+async function analyzeSelectedCard(card) {
+  const src = cardImageSrc(card);
+  if (!src) return null;
+  const token = ++analysisToken;
+  try {
+    const analysis = await bridge.analyzeCardImage(src);
+    if (token !== analysisToken) return null;
+    seedAnalysis = analysis;
+    if (analysis?.palette?.length && !card.palette?.length) {
+      card.palette = analysis.palette;
+    }
+    if (open) renderPanel();
+    return analysis;
+  } catch {
+    return null;
+  }
+}
+
+async function refreshForCurrentContext({ force = false } = {}) {
+  const pivot = currentPivot();
+  const card = selectedVisualCard();
+  if (!pivot && card && !seedAnalysis) {
+    void analyzeSelectedCard(card);
+  }
+  if (!force && !pivot && !card && !customQuery.trim() && activeSource !== "local") {
+    return;
+  }
+
+  const req = {
+    source: activeSource,
+    limit: 18,
+  };
+  if (customQuery.trim()) {
+    req.query = customQuery.trim();
+  }
+  if (pivot) {
+    if (pivot.arenaBlockId) req.arenaBlockId = pivot.arenaBlockId;
+    if (pivot.arenaChannelSlug) req.arenaChannelSlug = pivot.arenaChannelSlug;
+    if (pivot.localPath) req.seedPath = pivot.localPath;
+    if (pivot.aspect) req.aspect = pivot.aspect;
+    if (Array.isArray(pivot.tags) && pivot.tags.length) req.tags = pivot.tags;
+    if (!req.query && !pivot.arenaBlockId && !pivot.localPath) {
+      req.query = [pivot.title, ...(pivot.tags || []).slice(0, 2)].filter(Boolean).join(" ").trim();
+    }
+  } else if (card) {
+    req.seedBoardId = state.board?.id || null;
+    req.seedCardId = card.id;
+    const src = cardImageSrc(card);
+    if (src && !src.startsWith("http")) req.seedPath = src;
+    if (card.arenaBlockId) req.arenaBlockId = card.arenaBlockId;
+    if (card.arenaChannelSlug) req.arenaChannelSlug = card.arenaChannelSlug;
+    if (card.aspect) req.aspect = card.aspect;
+    if (Array.isArray(card.tags) && card.tags.length) req.tags = card.tags;
+  }
+
+  const token = ++searchToken;
+  loading = true;
+  renderPanel();
+  try {
+    const result = await bridge.searchReferences(req);
+    if (token !== searchToken) return;
+    feedItems = Array.isArray(result?.items) ? result.items : [];
+    feedEffectiveQuery = result?.effectiveQuery || "";
+    feedSourcesUsed = Array.isArray(result?.sourcesUsed) ? result.sourcesUsed : [];
+    feedWarnings = Array.isArray(result?.warnings) ? result.warnings : [];
+    if (!pivot && result?.seedAnalysis) {
+      seedAnalysis = result.seedAnalysis;
+    }
+  } catch (error) {
+    if (token !== searchToken) return;
+    feedItems = [];
+    feedWarnings = [String(error?.message || error || "Reference search failed")];
+  } finally {
+    if (token === searchToken) {
+      loading = false;
+      renderPanel();
+    }
+  }
+}
+
+function spotNextToSelected(w, h) {
+  const card = selectedVisualCard();
+  if (card && state.board) {
+    const pad = 20;
+    const baseX = card.x + card.w + 24;
+    const baseY = card.y;
+    const overlaps = (x, y) =>
+      state.board.cards.some(
+        (other) =>
+          other.type !== "section" &&
+          x < other.x + other.w + pad &&
+          x + w + pad > other.x &&
+          y < other.y + other.h + pad &&
+          y + h + pad > other.y
+      );
+    if (!overlaps(baseX, baseY)) return { x: Math.round(baseX), y: Math.round(baseY) };
+    for (let step = 1; step <= 6; step += 1) {
+      for (const [dx, dy] of [
+        [step, 0],
+        [0, step],
+        [step, step],
+        [0, -step],
+      ]) {
+        const cx = baseX + dx * (w + 20);
+        const cy = baseY + dy * (h + 20);
+        if (!overlaps(cx, cy)) return { x: Math.round(cx), y: Math.round(cy) };
+      }
+    }
+  }
+  return freeSpot(w, h);
+}
+
+async function addReferenceToBoard(item, dropWorldPoint = null) {
+  if (!state.board || !item) return;
+  const sourceType = item.localPath ? "path" : "url";
+  const source = item.localPath || item.imageUrl || item.thumbUrl;
+  if (!source) return;
+
+  toast("Adding image to board...");
+  try {
+    const imported = await bridge.importReferenceImage(
+      sourceType,
+      source,
+      item.title ? item.title.slice(0, 40) : null
+    );
+    const analysis = imported?.analysis;
+    const width = 280;
+    const aspect = analysis?.aspect || item.aspect || 1.25;
+    const height = Math.max(70, Math.round(width / aspect) + 24);
+    const pos = dropWorldPoint
+      ? { x: Math.round(dropWorldPoint.x - width / 2), y: Math.round(dropWorldPoint.y - height / 2) }
+      : spotNextToSelected(width, height);
+
+    const extra = {
+      src: imported?.path || source,
+      aspect,
+      w: width,
+      h: height,
+      caption: item.title || "",
+    };
+    if (analysis?.palette?.length) extra.palette = analysis.palette;
+    if (analysis?.moodTags?.length) extra.moodTags = analysis.moodTags;
+    if (Array.isArray(item.tags) && item.tags.length) extra.tags = [...item.tags.slice(0, 6)];
+    if (item.sourceUrl) extra.sourceUrl = item.sourceUrl;
+    if (item.arenaBlockId) extra.arenaBlockId = item.arenaBlockId;
+    if (item.arenaChannelSlug) extra.arenaChannelSlug = item.arenaChannelSlug;
+
+    checkpoint();
+    const card = createCard("image", pos.x, pos.y, extra);
+    card.w = width;
+    card.h = height;
+    card.z = maxZ(state.board) + 1;
+    state.board.cards.push(card);
+    markDirty("board");
+
+    recentlyAdded.add(item.id);
+    renderPanel();
+    setTimeout(() => {
+      recentlyAdded.delete(item.id);
+      if (open) renderPanel();
+    }, 1800);
+    toast("Added reference to board");
+  } catch (error) {
+    toast(String(error?.message || error || "Could not import image"));
+  }
+}
+
+function dropPaletteAsColorCards(palette) {
+  if (!state.board || !Array.isArray(palette) || !palette.length) return;
+  const anchor = selectedVisualCard();
+  const cardW = 160;
+  const cardH = 148;
+  const gap = 14;
+  const start = anchor
+    ? { x: Math.round(anchor.x), y: Math.round(anchor.y + anchor.h + 22) }
+    : freeSpot(cardW * Math.min(3, palette.length), cardH);
+
+  checkpoint();
+  let z = maxZ(state.board);
+  const created = [];
+  palette.slice(0, 5).forEach((hex, index) => {
+    const color = createCard("color", start.x + index * (cardW + gap), start.y, {
+      color: hex,
+      name: colorNameForHex(hex),
+      customHeight: cardH,
+    });
+    color.w = cardW;
+    color.h = cardH;
+    color.z = ++z;
+    state.board.cards.push(color);
+    created.push(color.id);
+  });
+  setSelection(created);
+  markDirty("board");
+  toast(`Added ${created.length} color cards`);
+}
+
+function addTagToSelectedCard(raw) {
+  const card = selectedVisualCard();
+  if (!card) return;
+  const tag = String(raw || "").trim().slice(0, 40);
+  if (!tag) return;
+  const existing = Array.isArray(card.tags) ? [...card.tags] : [];
+  if (existing.some((entry) => entry.toLowerCase() === tag.toLowerCase())) return;
+  checkpoint();
+  card.tags = [...existing, tag];
+  markDirty("save");
+  void refreshForCurrentContext({ force: true });
+  renderPanel();
+}
+
+function removeTagFromSelectedCard(tag) {
+  const card = selectedVisualCard();
+  if (!card || !Array.isArray(card.tags)) return;
+  checkpoint();
+  card.tags = card.tags.filter((entry) => entry !== tag);
+  markDirty("save");
+  void refreshForCurrentContext({ force: true });
+  renderPanel();
+}
+
+function tileImageSrc(item) {
+  if (!item) return "";
+  if (item.localPath || item.source === "local") {
+    return resolvePreviewMediaSrc(item.thumbUrl || item.localPath || item.imageUrl);
+  }
+  return item.thumbUrl || item.imageUrl || "";
+}
+
+function sourceLabel(source) {
+  switch (source) {
+    case "arena":
+      return "Are.na";
+    case "museum":
+    case "artic":
+      return "Art";
+    case "openverse":
+      return "Photo";
+    case "local":
+      return "Local";
+    default:
+      return source || "";
+  }
+}
+
+// ------------------------------------------------------------------ rendering
+
+function renderPlaqueHtml() {
+  const pivot = currentPivot();
+  const card = selectedVisualCard();
+
+  if (pivot) {
+    const imgSrc = tileImageSrc(pivot);
+    const metaBits = [
+      sourceLabel(pivot.source),
+      pivot.arenaChannelTitle || pivot.creator || "",
+      pivot.width && pivot.height ? `${pivot.width}×${pivot.height}` : "",
+    ].filter(Boolean);
+    const tags = Array.isArray(pivot.tags) ? pivot.tags.slice(0, 5) : [];
+    const added = recentlyAdded.has(pivot.id);
+    return `<section class="mn-insp-plaque is-pivot">
+      <div class="mn-insp-plaque-bar">
+        <button type="button" class="mn-insp-link-btn" data-insp-back>
+          ${icon("back", 13)}<span>${pivotStack.length > 1 ? "Previous" : card ? "Back to card" : "Back"}</span>
+        </button>
+        ${
+          pivot.sourceUrl
+            ? `<button type="button" class="mn-insp-link-btn" data-insp-open-url="${escapeHtml(
+                pivot.sourceUrl
+              )}" title="Open original source">${icon("externalLink", 12)}<span>Source</span></button>`
+            : ""
+        }
+      </div>
+      <div class="mn-insp-hero">
+        <img src="${escapeHtml(imgSrc)}" alt="" draggable="false" />
+      </div>
+      <div class="mn-insp-plaque-body">
+        <div class="mn-insp-plaque-title">${escapeHtml(pivot.title || "Reference")}</div>
+        ${metaBits.length ? `<div class="mn-insp-plaque-meta">${escapeHtml(metaBits.join(" · "))}</div>` : ""}
+        ${
+          tags.length
+            ? `<div class="mn-insp-tags">${tags
+                .map(
+                  (tag) =>
+                    `<button type="button" class="mn-insp-tag is-clickable" data-insp-query="${escapeHtml(
+                      tag
+                    )}">${escapeHtml(tag)}</button>`
+                )
+                .join("")}</div>`
+            : ""
+        }
+        <div class="mn-insp-plaque-actions">
+          <button type="button" class="mn-btn mn-btn-primary mn-insp-add-main" data-insp-add-pivot>
+            ${icon(added ? "check" : "plus", 13)}<span>${added ? "Added" : "Add to board"}</span>
+          </button>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  if (card) {
+    const imgSrc = resolvePreviewMediaSrc(cardImageSrc(card));
+    const palette = seedAnalysis?.palette?.length
+      ? seedAnalysis.palette
+      : Array.isArray(card.palette)
+        ? card.palette
+        : [];
+    const userTags = Array.isArray(card.tags) ? card.tags : [];
+    const suggestedMood = (seedAnalysis?.moodTags || [])
+      .filter((t) => !["landscape", "portrait", "square"].includes(t))
+      .filter((t) => !userTags.some((u) => u.toLowerCase() === t.toLowerCase()))
+      .slice(0, 4);
+    const dims =
+      seedAnalysis?.width && seedAnalysis?.height
+        ? `${seedAnalysis.width}×${seedAnalysis.height}`
+        : `${Math.round(card.w)}×${Math.round(card.h)}`;
+
+    return `<section class="mn-insp-plaque">
+      <div class="mn-insp-hero">
+        <img src="${escapeHtml(imgSrc)}" alt="" draggable="false" />
+        <span class="mn-insp-hero-badge">Selected</span>
+      </div>
+      <div class="mn-insp-plaque-body">
+        <div class="mn-insp-plaque-top">
+          <div class="mn-insp-plaque-title">${escapeHtml(card.caption || card.title || "Selected image")}</div>
+          <span class="mn-insp-plaque-dims">${escapeHtml(dims)}</span>
+        </div>
+        ${
+          card.sourceUrl
+            ? `<button type="button" class="mn-insp-link-btn" data-insp-open-url="${escapeHtml(
+                card.sourceUrl
+              )}">${icon("externalLink", 11)}<span>Open source</span></button>`
+            : ""
+        }
+        ${
+          palette.length
+            ? `<div class="mn-insp-palette-row">
+                <div class="mn-insp-swatches">
+                  ${palette
+                    .map(
+                      (hex) =>
+                        `<button type="button" class="mn-insp-swatch" style="background:${escapeHtml(
+                          hex
+                        )}" data-insp-copy-hex="${escapeHtml(hex)}" title="Copy ${escapeHtml(hex)}"></button>`
+                    )
+                    .join("")}
+                </div>
+                <button type="button" class="mn-insp-mini-btn" data-insp-drop-palette title="Add palette as Color cards">
+                  ${icon("plus", 11)}<span>Palette</span>
+                </button>
+              </div>`
+            : ""
+        }
+        <div class="mn-insp-tags">
+          ${userTags
+            .map(
+              (tag) =>
+                `<span class="mn-insp-tag">${escapeHtml(
+                  tag
+                )}<button type="button" class="mn-insp-tag-x" data-insp-remove-tag="${escapeHtml(
+                  tag
+                )}" title="Remove tag" aria-label="Remove tag">${icon("close", 10)}</button></span>`
+            )
+            .join("")}
+          ${suggestedMood
+            .map(
+              (mood) =>
+                `<button type="button" class="mn-insp-tag is-suggested" data-insp-add-tag="${escapeHtml(
+                  mood
+                )}" title="Add mood tag to refine More like this">+ ${escapeHtml(mood)}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="mn-insp-tag-form">
+          <span class="mn-insp-tag-icon">${icon("tag", 12)}</span>
+          <input type="text" class="mn-insp-tag-input" data-insp-tag-input placeholder="Add style tag (shared with MCP)..." />
+        </div>
+      </div>
+    </section>`;
+  }
+
+  return `<section class="mn-insp-empty-plaque">
+    <p class="mn-insp-hint">Select any image on your board to inspect its palette and see visually similar references, or explore a vibe below.</p>
+    <div class="mn-insp-starters">
+      ${STARTER_VIBES.map(
+        (vibe) =>
+          `<button type="button" class="mn-insp-tag is-clickable" data-insp-query="${escapeHtml(
+            vibe
+          )}">${escapeHtml(vibe)}</button>`
+      ).join("")}
+    </div>
+  </section>`;
+}
+
+function renderSettingsHtml() {
+  if (!settingsOpen) return "";
+  return `<section class="mn-insp-settings">
+    <label class="mn-insp-check-row">
+      <input type="checkbox" class="mn-check" data-insp-auto-open ${autoOpen ? "checked" : ""} />
+      <span>Auto-open plaque when selecting an image</span>
+    </label>
+    <div class="mn-insp-settings-block">
+      <div class="mn-insp-settings-head">
+        <span>Local reference folders</span>
+        <button type="button" class="mn-insp-mini-btn" data-insp-pick-folder>${icon("folder", 12)}<span>Add folder</span></button>
+      </div>
+      ${
+        refFolders.length
+          ? `<ul class="mn-insp-folder-list">${refFolders
+              .map(
+                (folder) =>
+                  `<li><span title="${escapeHtml(folder)}">${escapeHtml(
+                    folder
+                  )}</span><button type="button" class="mn-icon-btn" data-insp-remove-folder="${escapeHtml(
+                    folder
+                  )}" title="Remove folder">${icon("close", 12)}</button></li>`
+              )
+              .join("")}</ul>`
+          : `<div class="mn-insp-muted">No folders added yet. Add a PureRef or Pinterest dump folder for instant offline visual matching.</div>`
+      }
+    </div>
+    <div class="mn-insp-settings-block">
+      <div class="mn-insp-settings-head">
+        <span>Are.na v3 token (optional)</span>
+        <span class="mn-insp-muted">${arenaTokenConfigured ? "Configured" : "Public mode"}</span>
+      </div>
+      <div class="mn-insp-token-row">
+        <input type="password" class="ky-input" data-insp-arena-token placeholder="${
+          arenaTokenConfigured ? "Token saved (enter new to replace)" : "Personal access token for v3 search"
+        }" />
+        <button type="button" class="mn-insp-mini-btn" data-insp-save-token>Save</button>
+        ${
+          arenaTokenConfigured
+            ? `<button type="button" class="mn-insp-mini-btn" data-insp-clear-token>Clear</button>`
+            : ""
+        }
+      </div>
+    </div>
+  </section>`;
+}
+
+function renderMasonryHtml() {
+  if (loading) {
+    return `<div class="mn-insp-status">Finding visually related references...</div>`;
+  }
+  if (!feedItems.length) {
+    const warn = feedWarnings.length
+      ? `<div class="mn-insp-warn">${escapeHtml(feedWarnings[0])}</div>`
+      : "";
+    const hint =
+      activeSource === "local"
+        ? "Add a local reference folder above or add more images across your boards to see offline visual matches."
+        : "Type a mood/style query, paste an Are.na channel URL, or select an image card on your board.";
+    return `<div class="mn-insp-status">${escapeHtml(hint)}${warn}</div>`;
+  }
+
+  // Distribute items cleanly across 2 balanced masonry columns by aspect ratio.
+  const left = [];
+  const right = [];
+  let leftH = 0;
+  let rightH = 0;
+  for (const item of feedItems) {
+    const ratio = Number(item.aspect) > 0.2 ? Number(item.aspect) : 1.0;
+    const estH = 1 / ratio;
+    if (leftH <= rightH) {
+      left.push(item);
+      leftH += estH;
+    } else {
+      right.push(item);
+      rightH += estH;
+    }
+  }
+
+  const tileHtml = (item) => {
+    const src = tileImageSrc(item);
+    const added = recentlyAdded.has(item.id);
+    const simPct =
+      typeof item.similarity === "number" && item.similarity > 0
+        ? `${Math.round(item.similarity * 100)}%`
+        : "";
+    const sub = item.arenaChannelTitle || item.creator || "";
+    return `<article class="mn-insp-tile" data-insp-tile="${escapeHtml(item.id)}">
+      <div class="mn-insp-tile-media"${
+        item.accentColor ? ` style="background:${escapeHtml(item.accentColor)}"` : ""
+      }>
+        <img src="${escapeHtml(src)}" alt="" loading="lazy" decoding="async" draggable="false" />
+        <span class="mn-insp-tile-badge">${escapeHtml(sourceLabel(item.source))}${
+      simPct ? ` · ${simPct}` : ""
+    }</span>
+        <button type="button" class="mn-insp-tile-add${added ? " is-added" : ""}" data-insp-add-tile="${escapeHtml(
+      item.id
+    )}" title="Add to board" aria-label="Add to board">${icon(added ? "check" : "plus", 13)}</button>
+      </div>
+      <div class="mn-insp-tile-caption">
+        <span class="mn-insp-tile-title">${escapeHtml(item.title || "Reference")}</span>
+        ${sub ? `<span class="mn-insp-tile-sub">${escapeHtml(sub)}</span>` : ""}
+      </div>
+    </article>`;
+  };
+
+  return `<div class="mn-insp-masonry">
+    <div class="mn-insp-col">${left.map(tileHtml).join("")}</div>
+    <div class="mn-insp-col">${right.map(tileHtml).join("")}</div>
+  </div>`;
+}
+
+function renderPanel() {
+  if (!panelEl || !open) return;
+  const activeEl = document.activeElement;
+  const keepSearch = activeEl?.matches?.("[data-insp-search]");
+  const searchVal = keepSearch ? activeEl.value : customQuery;
+  const searchSel = keepSearch ? activeEl.selectionStart : null;
+
+  panelEl.innerHTML = `
+    <header class="mn-insp-head">
+      <div class="mn-insp-head-title">
+        ${icon("sparkle", 14)}
+        <span>Inspiration</span>
+      </div>
+      <div class="mn-insp-head-actions">
+        <button type="button" class="mn-icon-btn${settingsOpen ? " is-active" : ""}" data-insp-settings title="Reference folders &amp; sources" aria-label="Reference settings">${icon(
+          "folder",
+          14
+        )}</button>
+        <button type="button" class="mn-icon-btn" data-insp-close title="Close Inspiration panel" aria-label="Close Inspiration panel">${icon(
+          "close",
+          14
+        )}</button>
+      </div>
+    </header>
+    <div class="mn-insp-scroll">
+      ${renderSettingsHtml()}
+      ${renderPlaqueHtml()}
+      <section class="mn-insp-discover">
+        <div class="mn-insp-search-row">
+          <span class="mn-insp-search-icon">${icon("search", 13)}</span>
+          <input type="text" class="mn-insp-search-input" data-insp-search value="${escapeHtml(
+            searchVal
+          )}" placeholder="${escapeHtml(
+            feedEffectiveQuery
+              ? `Similar: ${feedEffectiveQuery}`
+              : "Search style, mood, or Are.na URL..."
+          )}" />
+          ${
+            searchVal
+              ? `<button type="button" class="mn-insp-clear" data-insp-clear-search title="Clear">${icon(
+                  "close",
+                  11
+                )}</button>`
+              : ""
+          }
+        </div>
+        <div class="mn-insp-tabs" role="tablist">
+          ${SOURCES.map(
+            (src) =>
+              `<button type="button" class="mn-insp-tab${
+                activeSource === src.key ? " is-active" : ""
+              }" data-insp-source="${src.key}" role="tab">${src.label}</button>`
+          ).join("")}
+        </div>
+        <div class="mn-insp-feed-head">
+          <span>${currentPivot() ? "More like this" : selectedVisualCard() ? "More like this" : "Explore"}</span>
+          ${
+            feedSourcesUsed.length
+              ? `<span class="mn-insp-sources-used">${escapeHtml(
+                  feedSourcesUsed.map(sourceLabel).join(" · ")
+                )}</span>`
+              : ""
+          }
+        </div>
+        ${renderMasonryHtml()}
+      </section>
+    </div>
+  `;
+
+  if (keepSearch) {
+    const input = panelEl.querySelector("[data-insp-search]");
+    if (input) {
+      input.focus();
+      if (typeof searchSel === "number") input.setSelectionRange(searchSel, searchSel);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ events & drag-to-board
+
+function itemById(id) {
+  return feedItems.find((item) => item.id === id) || null;
+}
+
+async function onPanelClick(event) {
+  const target = event.target;
+  if (target.closest("[data-insp-close]")) {
+    closeInspiration({ dismissed: true });
+    return;
+  }
+  if (target.closest("[data-insp-settings]")) {
+    settingsOpen = !settingsOpen;
+    if (settingsOpen) await refreshSettingsData();
+    renderPanel();
+    return;
+  }
+  if (target.closest("[data-insp-back]")) {
+    pivotStack.pop();
+    customQuery = "";
+    void refreshForCurrentContext({ force: true });
+    renderPanel();
+    return;
+  }
+  const openUrlBtn = target.closest("[data-insp-open-url]");
+  if (openUrlBtn) {
+    const url = openUrlBtn.dataset.inspOpenUrl;
+    if (url) void openLinkUrl(url);
+    return;
+  }
+  const copyHexBtn = target.closest("[data-insp-copy-hex]");
+  if (copyHexBtn) {
+    const hex = copyHexBtn.dataset.inspCopyHex;
+    if (hex) {
+      navigator.clipboard?.writeText(hex).catch(() => {});
+      toast(`Copied ${hex}`);
+    }
+    return;
+  }
+  if (target.closest("[data-insp-drop-palette]")) {
+    const card = selectedVisualCard();
+    const palette = seedAnalysis?.palette?.length ? seedAnalysis.palette : card?.palette || [];
+    dropPaletteAsColorCards(palette);
+    return;
+  }
+  const addTagBtn = target.closest("[data-insp-add-tag]");
+  if (addTagBtn) {
+    addTagToSelectedCard(addTagBtn.dataset.inspAddTag);
+    return;
+  }
+  const removeTagBtn = target.closest("[data-insp-remove-tag]");
+  if (removeTagBtn) {
+    removeTagFromSelectedCard(removeTagBtn.dataset.inspRemoveTag);
+    return;
+  }
+  const queryChip = target.closest("[data-insp-query]");
+  if (queryChip) {
+    customQuery = queryChip.dataset.inspQuery || "";
+    void refreshForCurrentContext({ force: true });
+    renderPanel();
+    return;
+  }
+  if (target.closest("[data-insp-clear-search]")) {
+    customQuery = "";
+    void refreshForCurrentContext({ force: true });
+    renderPanel();
+    return;
+  }
+  const sourceTab = target.closest("[data-insp-source]");
+  if (sourceTab) {
+    activeSource = sourceTab.dataset.inspSource || "similar";
+    void refreshForCurrentContext({ force: true });
+    renderPanel();
+    return;
+  }
+  if (target.closest("[data-insp-add-pivot]")) {
+    const pivot = currentPivot();
+    if (pivot) void addReferenceToBoard(pivot);
+    return;
+  }
+  const addTileBtn = target.closest("[data-insp-add-tile]");
+  if (addTileBtn) {
+    event.stopPropagation();
+    const item = itemById(addTileBtn.dataset.inspAddTile);
+    if (item) void addReferenceToBoard(item);
+    return;
+  }
+  if (target.closest("[data-insp-pick-folder]")) {
+    try {
+      const picked = await bridge.pickReferenceFolder();
+      if (picked) {
+        refFolders = await bridge.addReferenceFolder(picked);
+        toast("Added reference folder");
+        renderPanel();
+        if (activeSource === "local" || activeSource === "similar") {
+          void refreshForCurrentContext({ force: true });
+        }
+      }
+    } catch (error) {
+      toast(String(error?.message || error || "Could not add folder"));
+    }
+    return;
+  }
+  const removeFolderBtn = target.closest("[data-insp-remove-folder]");
+  if (removeFolderBtn) {
+    try {
+      refFolders = await bridge.removeReferenceFolder(removeFolderBtn.dataset.inspRemoveFolder);
+      renderPanel();
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+  if (target.closest("[data-insp-save-token]")) {
+    const input = panelEl.querySelector("[data-insp-arena-token]");
+    const token = (input?.value || "").trim();
+    if (!token) return;
+    try {
+      arenaTokenConfigured = await bridge.setArenaToken(token);
+      toast("Are.na v3 token saved");
+      renderPanel();
+    } catch (error) {
+      toast(String(error?.message || error || "Could not save token"));
+    }
+    return;
+  }
+  if (target.closest("[data-insp-clear-token]")) {
+    try {
+      arenaTokenConfigured = await bridge.setArenaToken("");
+      toast("Are.na token cleared");
+      renderPanel();
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+
+  // Clicking a tile pivots into its "More like this" rabbit hole (like Pinterest).
+  const tile = target.closest("[data-insp-tile]");
+  if (tile) {
+    const item = itemById(tile.dataset.inspTile);
+    if (item) {
+      pivotStack.push(item);
+      customQuery = "";
+      void refreshForCurrentContext({ force: true });
+      renderPanel();
+      panelEl.querySelector(".mn-insp-scroll")?.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+}
+
+function onPanelChange(event) {
+  if (event.target.matches("[data-insp-auto-open]")) {
+    storeAutoOpen(event.target.checked);
+  }
+}
+
+function onPanelKeyDown(event) {
+  if (event.key === "Enter" && event.target.matches("[data-insp-search]")) {
+    event.preventDefault();
+    customQuery = event.target.value.trim();
+    void refreshForCurrentContext({ force: true });
+    return;
+  }
+  if (event.key === "Enter" && event.target.matches("[data-insp-tag-input]")) {
+    event.preventDefault();
+    const val = event.target.value.trim();
+    event.target.value = "";
+    if (val) addTagToSelectedCard(val);
+    return;
+  }
+  if (event.key === "Escape") {
+    event.stopPropagation();
+    closeInspiration({ dismissed: true });
+  }
+}
+
+function onPanelPointerDown(event) {
+  if (event.button !== 0) return;
+  if (event.target.closest("button, input, a")) return;
+  const tile = event.target.closest("[data-insp-tile]");
+  if (!tile) return;
+  const item = itemById(tile.dataset.inspTile);
+  if (!item) return;
+  dragState = {
+    item,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false,
+    ghost: null,
+  };
+}
+
+function onWindowPointerMove(event) {
+  if (!dragState) return;
+  const dist = Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY);
+  if (!dragState.active) {
+    if (dist < 8) return;
+    dragState.active = true;
+    const ghost = document.createElement("div");
+    ghost.className = "mn-insp-drag-ghost";
+    const img = document.createElement("img");
+    img.src = tileImageSrc(dragState.item);
+    img.alt = "";
+    ghost.append(img);
+    document.body.append(ghost);
+    dragState.ghost = ghost;
+  }
+  if (dragState.ghost) {
+    dragState.ghost.style.left = `${event.clientX + 14}px`;
+    dragState.ghost.style.top = `${event.clientY + 14}px`;
+  }
+}
+
+function onWindowPointerUp(event) {
+  if (!dragState) return;
+  const current = dragState;
+  dragState = null;
+  current.ghost?.remove();
+  if (!current.active) return;
+
+  // Suppress the trailing click on the tile after a drag-to-board gesture.
+  const suppressClick = (clickEvent) => {
+    clickEvent.preventDefault();
+    clickEvent.stopPropagation();
+  };
+  window.addEventListener("click", suppressClick, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener("click", suppressClick, true), 50);
+
+  const overPanel = panelEl && panelEl.contains(event.target);
+  const viewport = document.getElementById("viewport");
+  if (!overPanel && viewport && viewport.contains(event.target)) {
+    const world = worldPointFromEvent(event);
+    void addReferenceToBoard(current.item, world);
+  }
+}
+
+function cancelTileDrag() {
+  if (!dragState) return;
+  dragState.ghost?.remove();
+  dragState = null;
+}

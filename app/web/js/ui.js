@@ -65,6 +65,7 @@ import {
 } from "./settings.js";
 import { LANGUAGES, getLanguage, setLanguage, t, translateActionText } from "./i18n.js";
 import { initComments } from "./comments-panel.js";
+import { openInspiration, toggleInspiration } from "./inspiration.js";
 import { initCommandPalette, openCommandPalette } from "./command-palette.js";
 import { initContextToolbar } from "./context-toolbar.js";
 import { initFileDrop } from "./file-drop.js";
@@ -1013,6 +1014,7 @@ function buildCommands() {
     { id: "view.app-zoom-in", label: t("menu.appZoomIn"), group: "View", icon: "zoom", shortcut: "Ctrl+Alt+=", run: () => changeAppZoom(1) },
     { id: "view.app-zoom-out", label: t("menu.appZoomOut"), group: "View", icon: "zoom", shortcut: "Ctrl+Alt+-", run: () => changeAppZoom(-1) },
     { id: "view.app-zoom-reset", label: t("menu.appZoomReset"), group: "View", icon: "zoom", shortcut: "Ctrl+Alt+0", run: () => changeAppZoom(0) },
+    { id: "view.inspiration", label: "Inspiration & More like this", group: "View", icon: "sparkle", shortcut: "Ctrl+Shift+I", run: () => toggleInspiration() },
     { id: "view.theme", label: t("menu.toggleTheme"), group: "View", icon: "sun", run: () => setTheme(state.theme === "light" || state.theme === "softLight" ? "dark" : "light") },
     {
       id: "view.performance",
@@ -1612,6 +1614,12 @@ function onShortcut(event) {
       runTool(tool);
       return;
     }
+  }
+
+  if (mod && event.shiftKey && event.key.toLowerCase() === "i") {
+    event.preventDefault();
+    toggleInspiration();
+    return;
   }
 
   if (mod && event.key.toLowerCase() === "z") {
@@ -2227,6 +2235,10 @@ window.addEventListener("mn:open-menu", (event) => {
         items.push({ type: "sep" });
       }
       if (!card.locked && card.type === "image" && card.src) {
+        items.push({
+          text: "Find similar (Inspiration)",
+          onClick: () => openInspiration({ cardId: card.id }),
+        });
         items.push({
           text: "Crop image",
           onClick: () =>

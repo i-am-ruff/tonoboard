@@ -499,3 +499,83 @@ export async function resetAllData() {
   throw new Error("Reset is available in the desktop app or the local web host");
 }
 
+// ------------------------------------------------------------------ MCP sync & inspiration
+
+export async function getBoardUpdatedAt(id) {
+  if (!id) return null;
+  if (hasTauri) return invoke("get_board_updated_at", { id });
+  return null;
+}
+
+export async function setActiveContext(boardId, selectedCardIds = []) {
+  const payload = {
+    boardId: boardId || null,
+    selectedCardIds: Array.isArray(selectedCardIds) ? selectedCardIds : [],
+  };
+  if (hasTauri) {
+    try {
+      await invoke("set_active_context", payload);
+    } catch {
+      /* optional sync with MCP server */
+    }
+    return;
+  }
+  try {
+    localStorage.setItem("ky.activeContext", JSON.stringify({ ...payload, updatedAt: Date.now() }));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+export async function analyzeCardImage(src) {
+  if (!src) return null;
+  if (hasTauri) return invoke("analyze_card_image", { src });
+  return null;
+}
+
+export async function searchReferences(query = {}) {
+  if (hasTauri) return invoke("search_references_cmd", { query });
+  return {
+    items: [],
+    seedAnalysis: null,
+    effectiveQuery: query.query || "",
+    sourcesUsed: [],
+    warnings: ["Visual reference discovery requires the desktop app."],
+  };
+}
+
+export async function importReferenceImage(sourceType, source, filename = null) {
+  if (hasTauri) return invoke("import_reference_image", { sourceType, source, filename });
+  return { path: source, analysis: null };
+}
+
+export async function listReferenceFolders() {
+  if (hasTauri) return invoke("list_reference_folders");
+  return [];
+}
+
+export async function addReferenceFolder(folder) {
+  if (hasTauri) return invoke("add_reference_folder", { folder });
+  return [];
+}
+
+export async function removeReferenceFolder(folder) {
+  if (hasTauri) return invoke("remove_reference_folder", { folder });
+  return [];
+}
+
+export async function pickReferenceFolder() {
+  if (hasTauri) return invoke("pick_reference_folder");
+  return null;
+}
+
+export async function getArenaTokenStatus() {
+  if (hasTauri) return invoke("get_arena_token_status");
+  return false;
+}
+
+export async function setArenaToken(token) {
+  if (hasTauri) return invoke("set_arena_token_cmd", { token: String(token || "") });
+  return false;
+}
+

@@ -312,7 +312,11 @@ function onViewportMouseDown(event) {
 
 function onWindowPointerDown(event) {
   if (event.button === 1) {
-    if (!state.board || !eventTargetsViewport(event) || event.target?.closest?.(".mn-zoom")) {
+    if (
+      !state.board ||
+      !eventTargetsViewport(event) ||
+      event.target?.closest?.(".mn-zoom, .mn-inspiration")
+    ) {
       ignoreMiddleUntilRelease = true;
       return;
     }
@@ -323,7 +327,13 @@ function onWindowPointerDown(event) {
     return;
   }
   if (event.button === 0 && spaceHeld) {
-    if (!state.board || !eventTargetsViewport(event) || event.target?.closest?.(".mn-zoom")) return;
+    if (
+      !state.board ||
+      !eventTargetsViewport(event) ||
+      event.target?.closest?.(".mn-zoom, .mn-inspiration")
+    ) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     beginPan(event);
@@ -332,7 +342,7 @@ function onWindowPointerDown(event) {
 
 function onPointerDown(event) {
   if (!state.board) return;
-  if (event.target.closest(".mn-zoom")) return;
+  if (event.target.closest(".mn-zoom, .mn-inspiration")) return;
   // Middle-drag and Space+drag pan are handled in capture phase on window; keep a fallback here
   // in case a synthetic event is dispatched directly on viewportEl.
   if (event.button === 1 || (event.button === 0 && spaceHeld)) {
@@ -1728,6 +1738,7 @@ function eventTargetsViewport(event) {
   const appEl = document.getElementById("app");
   if (appEl?.hidden) return false;
   const target = event.target instanceof Node ? event.target : null;
+  if (target instanceof Element && target.closest(".mn-inspiration")) return false;
   if (target && viewportEl.contains(target)) return true;
   // If a hovered card was replaced or input was retargeted under a stationary cursor, Chromium
   // can target document/html/body. Recover via viewport geometry unless an overlay sits on top.
@@ -1828,7 +1839,7 @@ function applyWheelView() {
 function onViewportDblClick(event) {
   if (state.readOnly) return;
   if (!state.board) return;
-  if (event.target.closest(".mn-zoom")) return;
+  if (event.target.closest(".mn-zoom, .mn-inspiration")) return;
   if (event.target.closest(".mn-card")) return;
   const point = worldOf(event);
   window.dispatchEvent(new CustomEvent("mn:create-note-at", { detail: point }));

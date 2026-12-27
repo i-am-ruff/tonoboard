@@ -14,9 +14,11 @@ import {
   initTheme,
   openBoard,
   refreshBoards,
+  startExternalSync,
   state,
   subscribe,
 } from "./store.js";
+import { initInspiration } from "./inspiration.js";
 import { initContextMenu, initUI } from "./ui.js";
 import { backfillLinkHeaders } from "./actions.js";
 import { initSetupGate } from "./setup.js";
@@ -88,7 +90,12 @@ async function boot() {
   initRender(refs);
   initInteractions(refs);
   initUI(uiRefs);
+  initInspiration({
+    panel: document.getElementById("inspiration-panel"),
+    button: document.getElementById("inspiration-btn"),
+  });
   initContextMenu();
+  startExternalSync();
 
   subscribe((kind) => {
     if (kind === "board" || kind === "geometry") render(kind);
