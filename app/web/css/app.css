@@ -405,8 +405,8 @@ body.ky-scope {
 
 .mn-card.is-selected {
   box-shadow:
-    inset 0 0 0 1.5px var(--ky-accent),
-    0 0 0 3px color-mix(in srgb, var(--ky-accent) 16%, transparent);
+    0 0 0 2px var(--ky-accent),
+    0 0 0 5px color-mix(in srgb, var(--ky-accent) 18%, transparent);
 }
 
 .mn-card:focus {
@@ -432,7 +432,9 @@ body.ky-scope {
 .mn-card.is-child.is-selected {
   /* `.is-child` owns the inset hairline, so restate a stronger accent ring when a column child is
      the selected item; otherwise child cards lose the selection outline. */
-  box-shadow: inset 0 0 0 2px var(--ky-accent);
+  box-shadow:
+    0 0 0 2px var(--ky-accent),
+    inset 0 0 0 1px var(--ky-accent);
 }
 
 .mn-resize {
@@ -1431,7 +1433,7 @@ html[data-ky-theme="dark"] .mn-card-section.is-neutral-section {
 .mn-card-section.is-selected {
   box-shadow:
     0 0 0 2px var(--ky-accent),
-    0 1px 2px var(--ky-palette-stroke);
+    0 0 0 5px color-mix(in srgb, var(--ky-accent) 18%, transparent);
 }
 
 .mn-card-section.is-position-locked .mn-resize {
@@ -5160,7 +5162,9 @@ html[data-reduce-motion="true"] .mn-cards * {
 }
 
 .mn-card-drawing.is-selected {
-  box-shadow: 0 0 0 1.5px var(--ky-accent);
+  box-shadow:
+    0 0 0 2px var(--ky-accent),
+    0 0 0 4px color-mix(in srgb, var(--ky-accent) 16%, transparent);
 }
 
 .mn-drawing {
@@ -5804,8 +5808,32 @@ html[data-performance="true"] * {
    keeps it aligned through background-position, which is painted once per frame like any other
    background. Removing it changed what the board looked like, not only how fast it ran. */
 
-html[data-performance="true"] .mn-card {
+html[data-performance="true"] .mn-card:not(.is-selected) {
   box-shadow: var(--ky-hairline);
+}
+
+html[data-performance="true"] .mn-card-drawing:not(.is-selected) {
+  box-shadow: none;
+}
+
+html[data-performance="true"] .mn-card.is-selected {
+  box-shadow:
+    0 0 0 2px var(--ky-accent),
+    0 0 0 5px color-mix(in srgb, var(--ky-accent) 18%, transparent);
+}
+
+html[data-performance="true"] .mn-card.is-child.is-selected {
+  box-shadow:
+    0 0 0 2px var(--ky-accent),
+    inset 0 0 0 1px var(--ky-accent);
+}
+
+html[data-performance="true"] .mn-card-section.is-selected {
+  box-shadow: 0 0 0 2px var(--ky-accent);
+}
+
+html[data-performance="true"] .mn-card-drawing.is-selected {
+  box-shadow: 0 0 0 2px var(--ky-accent);
 }
 
 /* Backdrop blur is one of the most expensive effects on a software-rendered WebKitGTK. */
