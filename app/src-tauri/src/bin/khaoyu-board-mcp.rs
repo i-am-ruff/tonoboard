@@ -141,7 +141,7 @@ fn initialize_result(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "khaoyu-board", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Local-first Khaoyu Board boards in SQLite with visual inspection and reference discovery. Start with get_active_context (to see what board/card the user selected in the desktop app) or list_boards. Visual tools: view_board (renders a spatial canvas or numbered contact sheet image + card ID legend), get_card_image (returns the actual image + palette/mood analysis), search_references (searches local reference folders, Are.na v3 channels/block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse, returning a numbered contact sheet image + URLs), add_image_card (imports from URL, local file path, or base64 directly into local assets with auto aspect ratio). Write & organize tools: create_board, update_board, delete_board, create_card, update_card, delete_card, batch_edit (atomic multi-op), arrange_cards (masonry/grid/row/column + optional colored section), add_comment, connect_cards."
+        "instructions": "Local-first Khaoyu Board boards in SQLite with visual inspection and reference discovery. Start with get_active_context (to see what board/card the user selected in the desktop app) or list_boards. Visual tools: view_board (renders a spatial canvas or numbered contact sheet image + card ID legend), get_card_image (returns the actual image + palette/mood analysis), search_references (searches local reference folders, color-matched Wallhaven photography, optional Pexels hex-color photography, Are.na v3 channels/block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse, visually re-ranking remote candidates against the seed image and returning a numbered contact sheet image + URLs), add_image_card (imports from URL, local file path, or base64 directly into local assets with auto aspect ratio). Write & organize tools: create_board, update_board, delete_board, create_card, update_card, delete_card, batch_edit (atomic multi-op), arrange_cards (masonry/grid/row/column + optional colored section), add_comment, connect_cards."
     })
 }
 
@@ -312,12 +312,12 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "search_references",
-            "description": "Discover visual inspiration references across local reference folders/boards (pixel visual similarity), Are.na v3 curated channels and block-connection graphs ('More like this'), Cleveland Museum of Art CC0 collection, and Openverse. Supports single-image (similar_to_board_id + similar_to_card_id), few-images blended vibe (similar_to_board_id + similar_to_card_ids), whole-board blended vibe (similar_to_board_id alone), Are.na block graph (arena_block_id), or free-text query. Returns a numbered #1..#N contact sheet image so you can visually pick matching references and add them via add_image_card or batch_edit.",
+            "description": "Discover visual inspiration references across local reference folders/boards, color-matched Wallhaven photography, optional Pexels hex-color photography, Are.na v3 curated channels and block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse. When seeded with card(s) or a board, candidates are visually re-ranked by pixel color, tone, palette and spatial layout similarity with near-duplicate suppression. Supports single-image (similar_to_board_id + similar_to_card_id), few-images blended vibe (similar_to_board_id + similar_to_card_ids), whole-board blended vibe (similar_to_board_id alone), Are.na block graph (arena_block_id), or free-text query. Returns a numbered #1..#N contact sheet image so you can visually pick matching references and add them via add_image_card or batch_edit.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string" },
-                    "source": { "type": "string", "enum": ["all", "similar", "local", "arena", "museum", "openverse"] },
+                    "source": { "type": "string", "enum": ["all", "similar", "local", "wallhaven", "pexels", "arena", "museum", "openverse"] },
                     "similar_to_board_id": { "type": "string" },
                     "similar_to_card_id": { "type": "string" },
                     "similar_to_card_ids": { "type": "array", "items": { "type": "string" } },
@@ -907,9 +907,15 @@ fn tool_search_references(
         })
         .unwrap_or_default();
 
+    let has_visual_seed = args.get("similar_to_board_id").is_some()
+        || args.get("similar_to_card_id").is_some()
+        || !seed_card_ids.is_empty()
+        || args.get("arena_block_id").is_some();
+
     let req = references::ReferenceQuery {
         query: optional_str(args, "query"),
-        source: optional_str(args, "source"),
+        source: optional_str(args, "source")
+            .or_else(|| has_visual_seed.then(|| "similar".to_string())),
         seed_board_id: optional_str(args, "similar_to_board_id"),
         seed_card_id: optional_str(args, "similar_to_card_id"),
         seed_card_ids,

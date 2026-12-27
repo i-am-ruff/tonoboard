@@ -8188,7 +8188,12 @@ html[data-read-only="true"] #app.is-read-only .mn-toolrail {
   gap: 10px;
 }
 
+.mn-insp-scroll > * {
+  flex: none;
+}
+
 .mn-insp-settings {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -8273,6 +8278,7 @@ html[data-read-only="true"] #app.is-read-only .mn-toolrail {
 
 /* Selected / pivoted image Inspiration Plaque */
 .mn-insp-plaque {
+  flex: none;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -8294,7 +8300,7 @@ html[data-read-only="true"] #app.is-read-only .mn-toolrail {
   position: relative;
   display: grid;
   place-items: center;
-  max-height: 210px;
+  max-height: 176px;
   overflow: hidden;
   background: var(--ky-palette-black-3, #0d0d0d);
 }
@@ -8302,7 +8308,7 @@ html[data-read-only="true"] #app.is-read-only .mn-toolrail {
 .mn-insp-hero img {
   display: block;
   width: 100%;
-  max-height: 210px;
+  max-height: 176px;
   object-fit: contain;
 }
 
@@ -8560,6 +8566,7 @@ html[data-read-only="true"] #app.is-read-only .mn-toolrail {
 }
 
 .mn-insp-empty-plaque {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -8578,6 +8585,7 @@ html[data-read-only="true"] #app.is-read-only .mn-toolrail {
 
 /* Search bar, source tabs & 2-column masonry feed */
 .mn-insp-discover {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;

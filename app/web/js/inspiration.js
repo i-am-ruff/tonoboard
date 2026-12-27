@@ -53,6 +53,7 @@ let feedWarnings = [];
 let pivotStack = [];
 let refFolders = [];
 let arenaTokenConfigured = false;
+let pexelsKeyConfigured = false;
 let dragState = null;
 let recentlyAdded = new Set();
 
@@ -174,6 +175,7 @@ export function initInspiration({ panel, button } = {}) {
   panelEl.addEventListener("change", onPanelChange);
   panelEl.addEventListener("keydown", onPanelKeyDown);
   panelEl.addEventListener("pointerdown", onPanelPointerDown);
+  panelEl.addEventListener("error", onPanelImageError, true);
   window.addEventListener("pointermove", onWindowPointerMove);
   window.addEventListener("pointerup", onWindowPointerUp);
   window.addEventListener("pointercancel", cancelTileDrag);
@@ -206,9 +208,11 @@ async function refreshSettingsData() {
   try {
     refFolders = await bridge.listReferenceFolders();
     arenaTokenConfigured = await bridge.getArenaTokenStatus();
+    pexelsKeyConfigured = await bridge.getPexelsKeyStatus();
   } catch {
     refFolders = [];
     arenaTokenConfigured = false;
+    pexelsKeyConfigured = false;
   }
   if (open && settingsOpen) renderPanel();
 }
@@ -280,12 +284,13 @@ async function refreshForCurrentContext({ force = false } = {}) {
   if (pivot) {
     if (pivot.arenaBlockId) req.arenaBlockId = pivot.arenaBlockId;
     if (pivot.arenaChannelSlug) req.arenaChannelSlug = pivot.arenaChannelSlug;
-    if (pivot.localPath) req.seedPath = pivot.localPath;
+    if (pivot.localPath) {
+      req.seedPath = pivot.localPath;
+    } else if (pivot.thumbUrl || pivot.imageUrl) {
+      req.seedUrl = pivot.thumbUrl || pivot.imageUrl;
+    }
     if (pivot.aspect) req.aspect = pivot.aspect;
     if (Array.isArray(pivot.tags) && pivot.tags.length) req.tags = pivot.tags;
-    if (!req.query && !pivot.arenaBlockId && !pivot.localPath) {
-      req.query = [pivot.title, ...(pivot.tags || []).slice(0, 2)].filter(Boolean).join(" ").trim();
-    }
   } else if (cards.length === 1) {
     const card = cards[0];
     req.seedBoardId = state.board?.id || null;
@@ -313,7 +318,7 @@ async function refreshForCurrentContext({ force = false } = {}) {
     feedEffectiveQuery = result?.effectiveQuery || "";
     feedSourcesUsed = Array.isArray(result?.sourcesUsed) ? result.sourcesUsed : [];
     feedWarnings = Array.isArray(result?.warnings) ? result.warnings : [];
-    if (!pivot && result?.seedAnalysis) {
+    if (result?.seedAnalysis) {
       seedAnalysis = result.seedAnalysis;
     }
   } catch (error) {
@@ -489,6 +494,10 @@ function tileImageSrc(item) {
 
 function sourceLabel(source) {
   switch (source) {
+    case "wallhaven":
+      return "Wallhaven";
+    case "pexels":
+      return "Pexels";
     case "arena":
       return "Are.na";
     case "museum":
@@ -518,6 +527,7 @@ function renderPlaqueHtml() {
       pivot.width && pivot.height ? `${pivot.width}×${pivot.height}` : "",
     ].filter(Boolean);
     const tags = Array.isArray(pivot.tags) ? pivot.tags.slice(0, 5) : [];
+    const palette = seedAnalysis?.palette?.length ? seedAnalysis.palette : [];
     const added = recentlyAdded.has(pivot.id);
     return `<section class="mn-insp-plaque is-pivot">
       <div class="mn-insp-plaque-bar">
@@ -538,6 +548,25 @@ function renderPlaqueHtml() {
       <div class="mn-insp-plaque-body">
         <div class="mn-insp-plaque-title">${escapeHtml(pivot.title || "Reference")}</div>
         ${metaBits.length ? `<div class="mn-insp-plaque-meta">${escapeHtml(metaBits.join(" · "))}</div>` : ""}
+        ${
+          palette.length
+            ? `<div class="mn-insp-palette-row">
+                <div class="mn-insp-swatches">
+                  ${palette
+                    .map(
+                      (hex) =>
+                        `<button type="button" class="mn-insp-swatch" style="background:${escapeHtml(
+                          hex
+                        )}" data-insp-copy-hex="${escapeHtml(hex)}" title="Copy ${escapeHtml(hex)}"></button>`
+                    )
+                    .join("")}
+                </div>
+                <button type="button" class="mn-insp-mini-btn" data-insp-drop-palette title="Add palette as Color cards">
+                  ${icon("plus", 11)}<span>Palette</span>
+                </button>
+              </div>`
+            : ""
+        }
         ${
           tags.length
             ? `<div class="mn-insp-tags">${tags
@@ -765,6 +794,24 @@ function renderSettingsHtml() {
     </div>
     <div class="mn-insp-settings-block">
       <div class="mn-insp-settings-head">
+        <span>Pexels API key (optional)</span>
+        <span class="mn-insp-muted">${pexelsKeyConfigured ? "Configured" : "Optional"}</span>
+      </div>
+      <div class="mn-insp-muted">Free key from pexels.com/api unlocks exact-color editorial photography.</div>
+      <div class="mn-insp-token-row">
+        <input type="password" class="ky-input" data-insp-pexels-key placeholder="${
+          pexelsKeyConfigured ? "Key saved (enter new to replace)" : "Paste Pexels API key"
+        }" />
+        <button type="button" class="mn-insp-mini-btn" data-insp-save-pexels>Save</button>
+        ${
+          pexelsKeyConfigured
+            ? `<button type="button" class="mn-insp-mini-btn" data-insp-clear-pexels>Clear</button>`
+            : ""
+        }
+      </div>
+    </div>
+    <div class="mn-insp-settings-block">
+      <div class="mn-insp-settings-head">
         <span>Are.na v3 token (optional)</span>
         <span class="mn-insp-muted">${arenaTokenConfigured ? "Configured" : "Public mode"}</span>
       </div>
@@ -957,6 +1004,7 @@ async function onPanelClick(event) {
   if (target.closest("[data-insp-back]")) {
     pivotStack.pop();
     customQuery = "";
+    seedAnalysis = null;
     void refreshForCurrentContext({ force: true });
     renderPanel();
     return;
@@ -1059,6 +1107,30 @@ async function onPanelClick(event) {
     }
     return;
   }
+  if (target.closest("[data-insp-save-pexels]")) {
+    const input = panelEl.querySelector("[data-insp-pexels-key]");
+    const key = (input?.value || "").trim();
+    if (!key) return;
+    try {
+      pexelsKeyConfigured = await bridge.setPexelsKey(key);
+      toast("Pexels API key saved");
+      renderPanel();
+      void refreshForCurrentContext({ force: true });
+    } catch (error) {
+      toast(String(error?.message || error || "Could not save Pexels key"));
+    }
+    return;
+  }
+  if (target.closest("[data-insp-clear-pexels]")) {
+    try {
+      pexelsKeyConfigured = await bridge.setPexelsKey("");
+      toast("Pexels API key cleared");
+      renderPanel();
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
   if (target.closest("[data-insp-save-token]")) {
     const input = panelEl.querySelector("[data-insp-arena-token]");
     const token = (input?.value || "").trim();
@@ -1090,11 +1162,19 @@ async function onPanelClick(event) {
     if (item) {
       pivotStack.push(item);
       customQuery = "";
+      seedAnalysis = null;
       void refreshForCurrentContext({ force: true });
       renderPanel();
       panelEl.querySelector(".mn-insp-scroll")?.scrollTo({ top: 0, behavior: "smooth" });
     }
   }
+}
+
+function onPanelImageError(event) {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement)) return;
+  const tile = img.closest("[data-insp-tile]");
+  if (tile) tile.remove();
 }
 
 function onPanelChange(event) {

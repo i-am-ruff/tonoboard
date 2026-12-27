@@ -9,21 +9,26 @@ use reqwest::blocking::Client;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
 
 const REF_USER_AGENT: &str = concat!("KhaoyuBoard/", env!("CARGO_PKG_VERSION"), " reference-discovery");
 const MAX_REMOTE_IMAGE_BYTES: usize = 25 * 1024 * 1024;
-const MAX_THUMB_BYTES: usize = 4 * 1024 * 1024;
+const MAX_THUMB_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LOCAL_FILES_PER_FOLDER: usize = 600;
 const MAX_FRESH_ANALYSES_PER_CALL: usize = 80;
+const MAX_REMOTE_RERANK_CANDIDATES: usize = 44;
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 
 pub const META_REF_FOLDERS: &str = "ref_folders";
 pub const META_ACTIVE_CONTEXT: &str = "active_context";
 pub const META_ARENA_TOKEN: &str = "arena_token";
+pub const META_PEXELS_KEY: &str = "pexels_key";
+
+type ScoredReference = (f32, Option<Vec<f32>>, ReferenceItem);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +58,7 @@ pub struct ReferenceQuery {
     pub query: Option<String>,
     pub source: Option<String>,
     pub seed_path: Option<String>,
+    pub seed_url: Option<String>,
     pub seed_board_id: Option<String>,
     pub seed_card_id: Option<String>,
     #[serde(default)]
@@ -205,6 +211,18 @@ pub fn get_arena_token(conn: &Connection) -> Option<String> {
 
 pub fn set_arena_token(conn: &Connection, token: &str) -> Result<(), String> {
     set_meta_value(conn, META_ARENA_TOKEN, token.trim())
+}
+
+pub fn get_pexels_key(conn: &Connection) -> Option<String> {
+    get_meta_value(conn, META_PEXELS_KEY)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn set_pexels_key(conn: &Connection, key: &str) -> Result<(), String> {
+    set_meta_value(conn, META_PEXELS_KEY, key.trim())
 }
 
 fn file_mtime_ms(path: &Path) -> i64 {
@@ -608,8 +626,9 @@ pub fn search_references(
     }
 
     // Analyze all seed images (cached in SQLite) and blend them when 2+ images are seeded.
+    // When pivoting on a remote reference tile, analyze its remote thumbnail as the visual seed.
     let ref_folders = list_reference_folders(conn).unwrap_or_default();
-    let analyses: Vec<ImageAnalysis> = seed_paths
+    let mut analyses: Vec<ImageAnalysis> = seed_paths
         .iter()
         .take(12)
         .filter_map(|path_str| {
@@ -626,6 +645,18 @@ pub fn search_references(
             analyze_cached(conn, path).ok()
         })
         .collect();
+    if analyses.is_empty() {
+        if let Some(seed_url) = req.seed_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(seed_client) = build_http_client(6) {
+                if let Ok((bytes, _)) = fetch_remote_image_bytes(&seed_client, seed_url, MAX_THUMB_BYTES)
+                {
+                    if let Ok(img) = vision::decode_image_bytes(&bytes) {
+                        analyses.push(vision::analyze_dynamic_image(&img));
+                    }
+                }
+            }
+        }
+    }
     let seed_count = analyses.len();
     let seed_analysis = vision::blend_analyses(&analyses);
     if seed_aspect.is_none() && seed_count == 1 {
@@ -636,9 +667,11 @@ pub fn search_references(
         .or_else(|| seed_analysis.as_ref().map(|a| a.dominant_hsl));
     let seed_caption = seed_captions.first().cloned().unwrap_or_default();
 
+    let explicit_query = !raw_query.is_empty() && parse_arena_channel_slug(&raw_query).is_none();
+    let has_semantic_text = explicit_query || !seed_tags.is_empty() || !seed_caption.is_empty();
+
     // Build an effective search query from explicit input, tags/caption, or derived pixel mood.
-    let effective_query = if !raw_query.is_empty() && parse_arena_channel_slug(&raw_query).is_none()
-    {
+    let effective_query = if explicit_query {
         raw_query.clone()
     } else {
         let mut parts: Vec<String> = Vec::new();
@@ -661,17 +694,36 @@ pub fn search_references(
     let mut warnings: Vec<String> = Vec::new();
     let mut sources_used: Vec<String> = Vec::new();
     let mut buckets: Vec<Vec<ReferenceItem>> = Vec::new();
+    let mut local_scored: Vec<ScoredReference> = Vec::new();
+    let mut remote_pool: Vec<ReferenceItem> = Vec::new();
 
-    let want = |name: &str| {
-        source == name
-            || source == "all"
-            || (name == "museum" && source == "artic")
-            || (source == "similar" && matches!(name, "local" | "arena" | "museum" | "openverse"))
-    };
+    let is_blended = matches!(source.as_str(), "similar" | "all");
+    let pexels_key = get_pexels_key(conn);
+    let arena_token = get_arena_token(conn);
+
+    let want_local = source == "local" || is_blended;
+    let want_pexels = pexels_key.is_some()
+        && (source == "pexels" || source == "openverse" || source == "photos" || is_blended);
+    let want_wallhaven = source == "wallhaven"
+        || source == "openverse"
+        || source == "photos"
+        || is_blended;
+    // In blended "More like this", only query Are.na when we have an actual Are.na block/channel
+    // or user-supplied semantic text/tags (never feed a guessed 2-word HSL label into Are.na
+    // channel title search, which causes off-vibe keyword collisions).
+    let want_arena = source == "arena"
+        || (is_blended
+            && (!arena_block_ids.is_empty()
+                || arena_channel_slug.is_some()
+                || has_semantic_text));
+    let want_museum = source == "museum" || source == "artic" || is_blended;
+    let want_openverse = source == "openverse"
+        || source == "photos"
+        || (is_blended && has_semantic_text && pexels_key.is_none());
 
     // 1. Local visual similarity (folders + other Khaoyu boards) — instant, 100% offline.
-    if want("local") {
-        let local_limit = if source == "local" { limit } else { (limit / 2).max(4) };
+    if want_local {
+        let local_limit = if source == "local" { limit } else { (limit / 2).max(6) };
         match search_local_library(
             conn,
             assets_dir,
@@ -679,37 +731,108 @@ pub fn search_references(
             req.seed_board_id.as_deref(),
             &seed_paths,
             seed_analysis.as_ref(),
-            &effective_query,
+            if has_semantic_text { &effective_query } else { "" },
             local_limit,
         ) {
-            Ok(items) => {
-                if !items.is_empty() {
+            Ok(found) => {
+                if !found.is_empty() {
                     sources_used.push("local".into());
-                    buckets.push(items);
+                    let items_only: Vec<ReferenceItem> =
+                        found.iter().map(|(_, _, item)| item.clone()).collect();
+                    buckets.push(items_only);
+                    local_scored.extend(found);
                 }
             }
             Err(err) => warnings.push(format!("local: {err}")),
         }
     }
 
-    let needs_http = want("arena") || want("museum") || want("openverse");
+    let needs_http =
+        want_pexels || want_wallhaven || want_arena || want_museum || want_openverse;
     if needs_http {
-        let client = build_http_client(10)?;
-        let arena_token = get_arena_token(conn);
+        let client = build_http_client(9)?;
 
-        // 2. Are.na v3 (human-curated moodboard graph + channels, supporting multi-block overlap!).
-        if want("arena")
+        // 2. Pexels curated editorial photography (optional free key, native hex color filter).
+        if want_pexels {
+            if let Some(key) = pexels_key.as_deref() {
+                let pexels_limit = if matches!(source.as_str(), "pexels" | "openverse" | "photos") {
+                    24
+                } else {
+                    18
+                };
+                let pexels_query = if has_semantic_text {
+                    effective_query.clone()
+                } else {
+                    seed_analysis
+                        .as_ref()
+                        .map(|a| photo_mood_query(a.dominant_hsl, a))
+                        .unwrap_or_else(|| "atmospheric photography".into())
+                };
+                let color_hex = seed_analysis
+                    .as_ref()
+                    .filter(|a| a.avg_sat >= 0.12)
+                    .and_then(|a| a.palette.first())
+                    .map(String::as_str);
+                match search_pexels(&client, key, &pexels_query, color_hex, seed_aspect, pexels_limit)
+                {
+                    Ok(items) => {
+                        if !items.is_empty() {
+                            sources_used.push("pexels".into());
+                            buckets.push(items.clone());
+                            remote_pool.extend(items);
+                        }
+                    }
+                    Err(err) => warnings.push(format!("pexels: {err}")),
+                }
+            }
+        }
+
+        // 3. Wallhaven v1 SFW color-matched visual photography (keyless, native palette filtering).
+        if want_wallhaven && (seed_analysis.is_some() || !effective_query.is_empty()) {
+            let wh_limit = if matches!(source.as_str(), "wallhaven" | "openverse" | "photos") {
+                28
+            } else if pexels_key.is_some() {
+                18
+            } else {
+                26
+            };
+            let wh_query = if has_semantic_text {
+                Some(effective_query.as_str())
+            } else {
+                None
+            };
+            match search_wallhaven(
+                &client,
+                wh_query,
+                seed_analysis.as_ref(),
+                seed_aspect,
+                wh_limit,
+            ) {
+                Ok(items) => {
+                    if !items.is_empty() {
+                        sources_used.push("wallhaven".into());
+                        buckets.push(items.clone());
+                        remote_pool.extend(items);
+                    }
+                }
+                Err(err) => warnings.push(format!("wallhaven: {err}")),
+            }
+        }
+
+        // 4. Are.na v3 (human-curated moodboard graph + channels, supporting multi-block overlap).
+        if want_arena
             && (!arena_block_ids.is_empty()
                 || arena_channel_slug.is_some()
                 || !effective_query.is_empty())
         {
             let arena_limit = if source == "arena" {
-                limit
+                limit.max(20)
             } else if !arena_block_ids.is_empty() {
-                (limit * 2 / 3).max(8)
+                18
             } else {
-                (limit / 2).max(6)
+                12
             };
+            let max_per_ch = if source == "arena" { 3 } else { 2 };
             match search_arena_v3(
                 &client,
                 arena_token.as_deref(),
@@ -717,31 +840,30 @@ pub fn search_references(
                 &arena_block_ids,
                 arena_channel_slug.as_deref(),
                 arena_limit,
+                max_per_ch,
             ) {
                 Ok(items) => {
                     if !items.is_empty() {
                         sources_used.push("arena".into());
-                        buckets.push(items);
+                        buckets.push(items.clone());
+                        remote_pool.extend(items);
                     }
                 }
                 Err(err) => warnings.push(format!("arena: {err}")),
             }
         }
 
-        // 3. Cleveland Museum of Art Open Access (CC0 fine art, paintings, photography & architecture).
-        if want("museum") && (dominant_hsl.is_some() || !effective_query.is_empty()) {
-            let art_limit = if source == "museum" || source == "artic" {
-                limit
+        // 5. Cleveland Museum of Art Open Access (CC0 fine art, paintings & photography).
+        if want_museum && (dominant_hsl.is_some() || !effective_query.is_empty()) {
+            let art_limit = if matches!(source.as_str(), "museum" | "artic") {
+                24
             } else {
-                (limit / 2).max(5)
+                10
             };
-            let art_query = if !raw_query.is_empty() && parse_arena_channel_slug(&raw_query).is_none()
-            {
-                raw_query.clone()
-            } else if !seed_tags.is_empty() || !seed_caption.is_empty() {
+            let art_query = if has_semantic_text {
                 effective_query.clone()
             } else if let Some(hsl) = dominant_hsl {
-                mood_query_from_hsl(hsl, seed_analysis.as_ref())
+                museum_keyword_from_hsl(hsl, seed_analysis.as_ref()).to_string()
             } else {
                 effective_query.clone()
             };
@@ -749,51 +871,102 @@ pub fn search_references(
                 Ok(items) => {
                     if !items.is_empty() {
                         sources_used.push("museum".into());
-                        buckets.push(items);
+                        buckets.push(items.clone());
+                        remote_pool.extend(items);
                     }
                 }
                 Err(err) => warnings.push(format!("museum: {err}")),
             }
         }
 
-        // 4. Openverse (Creative Commons photography & visual media).
-        if want("openverse") && !effective_query.is_empty() {
-            let ov_limit = if source == "openverse" {
-                limit
+        // 6. Openverse (Creative Commons photographs — photography-filtered, graceful on 429).
+        if want_openverse && !effective_query.is_empty() {
+            let ov_limit = if matches!(source.as_str(), "openverse" | "photos") {
+                16
             } else {
-                (limit / 2).max(5)
+                10
             };
             match search_openverse(&client, &effective_query, seed_aspect, ov_limit) {
                 Ok(items) => {
                     if !items.is_empty() {
                         sources_used.push("openverse".into());
-                        buckets.push(items);
+                        buckets.push(items.clone());
+                        remote_pool.extend(items);
                     }
                 }
-                Err(err) => warnings.push(format!("openverse: {err}")),
+                Err(err) => {
+                    // Openverse enforces a very low anonymous rate limit; only surface 429 when
+                    // no other photo source produced results.
+                    if !err.contains("429") || remote_pool.is_empty() {
+                        warnings.push(format!("openverse: {err}"));
+                    }
+                }
             }
         }
     }
 
-    // Interleave buckets cleanly while deduplicating by image URL and id.
-    let mut items = Vec::with_capacity(limit);
-    let mut seen_urls = HashSet::new();
-    let mut seen_ids = HashSet::new();
-    let max_bucket = buckets.iter().map(Vec::len).max().unwrap_or(0);
-    for row in 0..max_bucket {
-        for bucket in &buckets {
-            if items.len() >= limit {
-                break;
-            }
-            if let Some(item) = bucket.get(row) {
-                if seen_ids.insert(item.id.clone()) && seen_urls.insert(item.image_url.clone()) {
-                    items.push(item.clone());
+    // When we have a visual seed image, download remote thumbnails in parallel, verify they decode,
+    // score every candidate against the seed's actual pixels, suppress visual near-duplicates,
+    // cap per-channel repetition, and return the best visual matches.
+    let items = if let Some(seed) = seed_analysis.as_ref() {
+        let remote_scored = rerank_remote_candidates(seed, remote_pool);
+        let mut combined: Vec<ScoredReference> =
+            Vec::with_capacity(local_scored.len() + remote_scored.len());
+        combined.extend(local_scored);
+        combined.extend(remote_scored);
+        combined.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+        let max_per_channel = if source == "arena" { 3 } else { 2 };
+        let quality_floor = if is_blended && !explicit_query {
+            0.50f32
+        } else {
+            0.0f32
+        };
+        select_diverse_matches(combined, limit, max_per_channel, quality_floor)
+    } else {
+        // Pure text search (no visual seed): interleave buckets cleanly while deduplicating.
+        let mut merged = Vec::with_capacity(limit);
+        let mut seen_urls = HashSet::new();
+        let mut seen_ids = HashSet::new();
+        let mut channel_counts: HashMap<String, usize> = HashMap::new();
+        let max_per_channel = if source == "arena" { 3 } else { 2 };
+        let max_bucket = buckets.iter().map(Vec::len).max().unwrap_or(0);
+        for row in 0..max_bucket {
+            for bucket in &buckets {
+                if merged.len() >= limit {
+                    break;
+                }
+                if let Some(item) = bucket.get(row) {
+                    if let Some(slug) = item.arena_channel_slug.as_deref() {
+                        let c = channel_counts.entry(slug.to_string()).or_insert(0);
+                        if *c >= max_per_channel {
+                            continue;
+                        }
+                        *c += 1;
+                    }
+                    if seen_ids.insert(item.id.clone()) && seen_urls.insert(item.image_url.clone())
+                    {
+                        merged.push(item.clone());
+                    }
                 }
             }
+            if merged.len() >= limit {
+                break;
+            }
         }
-        if items.len() >= limit {
-            break;
+        merged
+    };
+
+    // Reflect the actual sources present in the final curated feed.
+    let present_sources: HashSet<&str> = items.iter().map(|i| i.source.as_str()).collect();
+    if !present_sources.is_empty() {
+        let mut ordered = Vec::new();
+        for name in ["local", "pexels", "wallhaven", "arena", "museum", "openverse"] {
+            if present_sources.contains(name) {
+                ordered.push(name.to_string());
+            }
         }
+        sources_used = ordered;
     }
 
     Ok(ReferenceSearchResult {
@@ -804,6 +977,174 @@ pub fn search_references(
         sources_used,
         warnings,
     })
+}
+
+/// Download remote candidate thumbnails in parallel, decode & analyze their actual pixels, drop
+/// broken/undecodable thumbnails, and rank every candidate against the seed image's visual DNA.
+fn rerank_remote_candidates(
+    seed: &ImageAnalysis,
+    candidates: Vec<ReferenceItem>,
+) -> Vec<ScoredReference> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    // Deduplicate before downloading thumbnails and bound total thumbnail fetches for fast UX.
+    let mut unique: Vec<ReferenceItem> = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let mut seen_urls = HashSet::new();
+    for item in candidates {
+        if unique.len() >= MAX_REMOTE_RERANK_CANDIDATES {
+            break;
+        }
+        if seen_ids.insert(item.id.clone()) && seen_urls.insert(item.image_url.clone()) {
+            unique.push(item);
+        }
+    }
+
+    let Ok(thumb_client) = build_http_client(4) else {
+        return unique
+            .into_iter()
+            .map(|item| (item.similarity.unwrap_or(0.5), None, item))
+            .collect();
+    };
+
+    let queue: Mutex<VecDeque<ReferenceItem>> = Mutex::new(unique.into_iter().collect());
+    let results: Mutex<Vec<ScoredReference>> = Mutex::new(Vec::new());
+    let worker_count = 10usize;
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                let next_item = {
+                    let Ok(mut guard) = queue.lock() else {
+                        break;
+                    };
+                    guard.pop_front()
+                };
+                let Some(mut item) = next_item else {
+                    break;
+                };
+                let url = if !item.thumb_url.is_empty() {
+                    item.thumb_url.as_str()
+                } else {
+                    item.image_url.as_str()
+                };
+                let Ok((bytes, _)) = fetch_remote_image_bytes(&thumb_client, url, MAX_THUMB_BYTES)
+                else {
+                    // Drop broken/unreachable thumbnails so blank gray tiles never appear.
+                    continue;
+                };
+                let Ok(img) = vision::decode_image_bytes(&bytes) else {
+                    continue;
+                };
+                let cand_analysis = vision::analyze_dynamic_image(&img);
+                let pixel_score = vision::visual_match_score(seed, &cand_analysis);
+                // If an Are.na block-connection graph already provided a curation score, blend
+                // human curation with actual pixel similarity.
+                let final_score = if item.source == "arena" && item.similarity.is_some() {
+                    let graph = item.similarity.unwrap_or(0.5);
+                    (0.58 * pixel_score + 0.42 * graph).clamp(0.0, 1.0)
+                } else {
+                    pixel_score
+                };
+                item.similarity = Some((final_score * 100.0).round() / 100.0);
+                if item.accent_color.is_none() {
+                    item.accent_color = cand_analysis.palette.first().cloned();
+                }
+                if item.aspect.is_none() && cand_analysis.aspect > 0.0 {
+                    item.aspect = Some(cand_analysis.aspect);
+                }
+                if let Ok(mut out) = results.lock() {
+                    out.push((final_score, Some(cand_analysis.signature), item));
+                }
+            });
+        }
+    });
+
+    results.into_inner().unwrap_or_default()
+}
+
+fn select_diverse_matches(
+    ranked: Vec<ScoredReference>,
+    limit: usize,
+    max_per_channel: usize,
+    quality_floor: f32,
+) -> Vec<ReferenceItem> {
+    let mut kept: Vec<ReferenceItem> = Vec::with_capacity(limit);
+    let mut kept_sigs: Vec<Vec<f32>> = Vec::with_capacity(limit);
+    let mut seen_ids = HashSet::new();
+    let mut seen_urls = HashSet::new();
+    let mut channel_counts: HashMap<String, usize> = HashMap::new();
+    let mut fallback: Vec<ScoredReference> = Vec::new();
+
+    for (score, sig, item) in ranked {
+        if kept.len() >= limit {
+            break;
+        }
+        if quality_floor > 0.0 && score < quality_floor {
+            fallback.push((score, sig, item));
+            continue;
+        }
+        if let Some(slug) = item.arena_channel_slug.as_deref() {
+            let count = channel_counts.get(slug).copied().unwrap_or(0);
+            if count >= max_per_channel {
+                continue;
+            }
+        }
+        if let Some(cand_sig) = sig.as_ref() {
+            if kept_sigs
+                .iter()
+                .any(|existing| vision::signature_near_duplicate(existing, cand_sig))
+            {
+                continue;
+            }
+        }
+        if !seen_ids.insert(item.id.clone()) || !seen_urls.insert(item.image_url.clone()) {
+            continue;
+        }
+        if let Some(slug) = item.arena_channel_slug.as_deref() {
+            *channel_counts.entry(slug.to_string()).or_insert(0) += 1;
+        }
+        if let Some(cand_sig) = sig {
+            kept_sigs.push(cand_sig);
+        }
+        kept.push(item);
+    }
+
+    // If strict quality floor left fewer than 6 results, top up gracefully up to 6 from next-best.
+    let min_fill = limit.min(6);
+    if kept.len() < min_fill {
+        for (_score, sig, item) in fallback {
+            if kept.len() >= min_fill {
+                break;
+            }
+            if let Some(slug) = item.arena_channel_slug.as_deref() {
+                if channel_counts.get(slug).copied().unwrap_or(0) >= max_per_channel {
+                    continue;
+                }
+            }
+            if let Some(cand_sig) = sig.as_ref() {
+                if kept_sigs
+                    .iter()
+                    .any(|existing| vision::signature_near_duplicate(existing, cand_sig))
+                {
+                    continue;
+                }
+            }
+            if !seen_ids.insert(item.id.clone()) || !seen_urls.insert(item.image_url.clone()) {
+                continue;
+            }
+            if let Some(slug) = item.arena_channel_slug.as_deref() {
+                *channel_counts.entry(slug.to_string()).or_insert(0) += 1;
+            }
+            if let Some(cand_sig) = sig {
+                kept_sigs.push(cand_sig);
+            }
+            kept.push(item);
+        }
+    }
+
+    kept
 }
 
 fn path_inside_allowed(path: &Path, assets_dir: &Path, ref_folders: &[String]) -> bool {
@@ -850,7 +1191,7 @@ fn search_local_library(
     seed_analysis: Option<&ImageAnalysis>,
     query: &str,
     limit: usize,
-) -> Result<Vec<ReferenceItem>, String> {
+) -> Result<Vec<ScoredReference>, String> {
     let mut candidates: Vec<(PathBuf, String, Vec<String>)> = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
     for p in seed_paths {
@@ -943,7 +1284,7 @@ fn search_local_library(
         .collect();
 
     let mut fresh_decodes = 0usize;
-    let mut scored: Vec<(f32, ReferenceItem)> = Vec::new();
+    let mut scored: Vec<ScoredReference> = Vec::new();
 
     for (path, title, tags) in candidates {
         let key = path.to_string_lossy().to_string();
@@ -978,7 +1319,7 @@ fn search_local_library(
         let mut score = 0.0f32;
         let mut visual_sim: Option<f32> = None;
         if let (Some(seed), Some(cand)) = (seed_analysis, analysis.as_ref()) {
-            let sim = vision::visual_similarity(&seed.signature, &cand.signature);
+            let sim = vision::visual_match_score(seed, cand);
             visual_sim = Some((sim * 100.0).round() / 100.0);
             score += sim;
         }
@@ -1008,6 +1349,7 @@ fn search_local_library(
 
         let hash = simple_hash(&key);
         let thumb_url = ensure_local_thumbnail(assets_dir, &path, &hash, mtime).unwrap_or_else(|| key.clone());
+        let sig = analysis.as_ref().map(|a| a.signature.clone());
         let item = ReferenceItem {
             id: format!("local:{hash}"),
             source: "local".into(),
@@ -1038,11 +1380,11 @@ fn search_local_library(
             accent_color: analysis.as_ref().and_then(|a| a.palette.first().cloned()),
             local_path: Some(key),
         };
-        scored.push((score, item));
+        scored.push((score, sig, item));
     }
 
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    Ok(scored.into_iter().take(limit).map(|(_, item)| item).collect())
+    Ok(scored.into_iter().take(limit).collect())
 }
 
 fn collect_folder_images(
@@ -1237,6 +1579,7 @@ fn search_arena_v3(
     arena_block_ids: &[u64],
     arena_channel_slug: Option<&str>,
     limit: usize,
+    max_per_channel: usize,
 ) -> Result<Vec<ReferenceItem>, String> {
     // Mode 1: Pinterest-style "More like this" collaborative graph via v3 /blocks/{id}/connections.
     // When multiple Are.na blocks are seeded, co-occurrence across all their connected channels
@@ -1347,57 +1690,45 @@ fn search_arena_v3(
     }
 
     // Mode 4: Public channel discovery -> load every channel's images natively via Are.na v3.
-    if query.trim().is_empty() {
+    // Never split multi-word queries into single generic words (e.g. "twilight sea" -> "sea"),
+    // which creates off-vibe keyword collisions on channel titles.
+    let trimmed_q = query.trim();
+    if trimmed_q.is_empty() {
         return Ok(Vec::new());
     }
-    let mut query_candidates = vec![query.trim().to_string()];
-    let words: Vec<&str> = query.split_whitespace().collect();
-    if words.len() > 1 {
-        query_candidates.push(words[0].to_string());
-        if let Some(last) = words.last() {
-            if *last != words[0] {
-                query_candidates.push((*last).to_string());
-            }
-        }
-    }
 
-    let mut channels: Vec<(String, String)> = Vec::new();
-    for candidate_q in query_candidates {
-        let mut search_url = reqwest::Url::parse("https://api.are.na/v2/search/channels")
-            .map_err(|e| e.to_string())?;
-        search_url
-            .query_pairs_mut()
-            .append_pair("q", &candidate_q)
-            .append_pair("per", "8");
-        let Ok(search_body) = arena_get_json(client, search_url.as_str(), token) else {
-            continue;
-        };
-        channels = search_body
-            .get("channels")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|c| c.get("length").and_then(Value::as_u64).unwrap_or(0) >= 3)
-                    .filter_map(|c| {
-                        let slug = c.get("slug").and_then(Value::as_str)?.to_string();
-                        let title = c
-                            .get("title")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&slug)
-                            .to_string();
-                        Some((slug, title))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !channels.is_empty() {
-            break;
-        }
-    }
+    let mut search_url = reqwest::Url::parse("https://api.are.na/v2/search/channels")
+        .map_err(|e| e.to_string())?;
+    search_url
+        .query_pairs_mut()
+        .append_pair("q", trimmed_q)
+        .append_pair("per", "10");
+    let search_body = arena_get_json(client, search_url.as_str(), token)?;
+    let channels: Vec<(String, String)> = search_body
+        .get("channels")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|c| c.get("length").and_then(Value::as_u64).unwrap_or(0) >= 4)
+                .filter_map(|c| {
+                    let slug = c.get("slug").and_then(Value::as_str)?.to_string();
+                    let title = c
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&slug)
+                        .to_string();
+                    Some((slug, title))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let mut per_channel: Vec<Vec<ReferenceItem>> = Vec::new();
-    for (slug, title) in channels.into_iter().take(3) {
-        if let Ok(items) = fetch_arena_v3_channel_images(client, token, &slug, Some(&title), 12) {
+    let per_ch_fetch = (max_per_channel * 2).clamp(4, 10);
+    for (slug, title) in channels.into_iter().take(5) {
+        if let Ok(items) =
+            fetch_arena_v3_channel_images(client, token, &slug, Some(&title), per_ch_fetch)
+        {
             if !items.is_empty() {
                 per_channel.push(items);
             }
@@ -1421,6 +1752,439 @@ fn search_arena_v3(
     Ok(merged)
 }
 
+// ------------------------------------------------------------------ Wallhaven v1 (Color-matched SFW)
+
+const WALLHAVEN_PALETTE: &[(&str, (u8, u8, u8))] = &[
+    ("660000", (0x66, 0x00, 0x00)),
+    ("990000", (0x99, 0x00, 0x00)),
+    ("cc0000", (0xcc, 0x00, 0x00)),
+    ("cc3333", (0xcc, 0x33, 0x33)),
+    ("ea4c88", (0xea, 0x4c, 0x88)),
+    ("993399", (0x99, 0x33, 0x99)),
+    ("663399", (0x66, 0x33, 0x99)),
+    ("333399", (0x33, 0x33, 0x99)),
+    ("0066cc", (0x00, 0x66, 0xcc)),
+    ("0099cc", (0x00, 0x99, 0xcc)),
+    ("66cccc", (0x66, 0xcc, 0xcc)),
+    ("77cc33", (0x77, 0xcc, 0x33)),
+    ("669900", (0x66, 0x99, 0x00)),
+    ("336600", (0x33, 0x66, 0x00)),
+    ("666600", (0x66, 0x66, 0x00)),
+    ("999900", (0x99, 0x99, 0x00)),
+    ("cccc33", (0xcc, 0xcc, 0x33)),
+    ("ffff00", (0xff, 0xff, 0x00)),
+    ("ffcc33", (0xff, 0xcc, 0x33)),
+    ("ff9900", (0xff, 0x99, 0x00)),
+    ("ff6600", (0xff, 0x66, 0x00)),
+    ("cc6633", (0xcc, 0x66, 0x33)),
+    ("996633", (0x99, 0x66, 0x33)),
+    ("663300", (0x66, 0x33, 0x00)),
+    ("000000", (0x00, 0x00, 0x00)),
+    ("999999", (0x99, 0x99, 0x99)),
+    ("cccccc", (0xcc, 0xcc, 0xcc)),
+    ("ffffff", (0xff, 0xff, 0xff)),
+    ("424153", (0x42, 0x41, 0x53)),
+];
+
+fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn nearest_wallhaven_hex(rgb: (u8, u8, u8)) -> &'static str {
+    WALLHAVEN_PALETTE
+        .iter()
+        .min_by(|a, b| {
+            vision::perceptual_rgb_distance(rgb, a.1)
+                .total_cmp(&vision::perceptual_rgb_distance(rgb, b.1))
+        })
+        .map(|(code, _)| *code)
+        .unwrap_or("424153")
+}
+
+fn wallhaven_colors_for_seed(analysis: &ImageAnalysis) -> Vec<&'static str> {
+    let mut picked: Vec<&'static str> = Vec::new();
+    for hex in &analysis.palette {
+        if let Some(rgb) = parse_hex_rgb(hex) {
+            let code = nearest_wallhaven_hex(rgb);
+            // Skip pure black/white as primary color filter when the image has richer tones.
+            if (code == "000000" || code == "ffffff") && analysis.avg_sat > 0.12 && picked.is_empty()
+            {
+                continue;
+            }
+            if !picked.contains(&code) {
+                picked.push(code);
+            }
+            if picked.len() >= 2 {
+                break;
+            }
+        }
+    }
+    if picked.is_empty() {
+        if let Some(hex) = analysis.palette.first() {
+            if let Some(rgb) = parse_hex_rgb(hex) {
+                picked.push(nearest_wallhaven_hex(rgb));
+            }
+        }
+    }
+    picked
+}
+
+fn query_wants_illustration(query: &str) -> bool {
+    let lower = query.to_ascii_lowercase();
+    [
+        "anime",
+        "illustration",
+        "painting",
+        "watercolor",
+        "drawing",
+        "sketch",
+        "concept art",
+        "digital",
+        "poster",
+        "graphic",
+        "art",
+        "fantasy",
+        "cyberpunk",
+        "3d",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn wallhaven_subject_from_hsl(analysis: &ImageAnalysis) -> &'static str {
+    let [h, s, _] = analysis.dominant_hsl;
+    let luma = analysis.avg_luma;
+    if s < 14 {
+        return if luma < 0.45 { "fog" } else { "minimalism" };
+    }
+    match h {
+        0..=22 | 336..=360 => "sunset",
+        23..=55 => "landscape",
+        56..=154 => "forest",
+        155..=210 => if luma < 0.50 { "sea" } else { "ocean" },
+        211..=255 => if luma < 0.45 { "night" } else { "sky" },
+        256..=335 => "night",
+        _ => "landscape",
+    }
+}
+
+fn fetch_wallhaven_query(
+    client: &Client,
+    q: Option<&str>,
+    color: Option<&str>,
+    ratio: Option<&str>,
+    sorting: &str,
+) -> Result<Vec<ReferenceItem>, String> {
+    let mut url = reqwest::Url::parse("https://wallhaven.cc/api/v1/search")
+        .map_err(|e| e.to_string())?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        if let Some(q_val) = q.map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.append_pair("q", q_val);
+        }
+        if let Some(c_val) = color.filter(|s| !s.is_empty()) {
+            pairs.append_pair("colors", c_val);
+        }
+        if let Some(r_val) = ratio.filter(|s| !s.is_empty()) {
+            pairs.append_pair("ratios", r_val);
+        }
+        pairs.append_pair("categories", "100");
+        pairs.append_pair("purity", "100");
+        pairs.append_pair("sorting", sorting);
+    }
+    let resp = client.get(url).send().map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().map_err(|e| e.to_string())?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let mut items = Vec::new();
+    if let Some(data) = body.get("data").and_then(Value::as_array) {
+        for entry in data {
+            let Some(id) = entry.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(image_url) = entry.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let thumb_url = entry
+                .get("thumbs")
+                .and_then(|t| t.get("small").or_else(|| t.get("large")))
+                .and_then(Value::as_str)
+                .unwrap_or(image_url)
+                .to_string();
+            let width = entry
+                .get("dimension_x")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let height = entry
+                .get("dimension_y")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let aspect = match (width, height) {
+                (Some(w), Some(h)) if h > 0 => {
+                    Some((w as f64 / h as f64 * 1000.0).round() / 1000.0)
+                }
+                _ => entry
+                    .get("ratio")
+                    .and_then(Value::as_str)
+                    .and_then(|r| r.parse::<f64>().ok()),
+            };
+            let accent_color = entry
+                .get("colors")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .map(String::from);
+            let res_label = match (width, height) {
+                (Some(w), Some(h)) => format!("Visual study · {w}×{h}"),
+                _ => "Visual reference".into(),
+            };
+            items.push(ReferenceItem {
+                id: format!("wallhaven:{id}"),
+                source: "wallhaven".into(),
+                title: res_label,
+                thumb_url,
+                image_url: image_url.to_string(),
+                source_url: entry
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(String::from),
+                creator: Some("Wallhaven".into()),
+                width,
+                height,
+                aspect,
+                similarity: None,
+                arena_block_id: None,
+                arena_channel_slug: None,
+                arena_channel_title: None,
+                tags: Vec::new(),
+                accent_color,
+                local_path: None,
+            });
+        }
+    }
+    Ok(items)
+}
+
+fn search_wallhaven(
+    client: &Client,
+    semantic_query: Option<&str>,
+    seed_analysis: Option<&ImageAnalysis>,
+    seed_aspect: Option<f64>,
+    limit: usize,
+) -> Result<Vec<ReferenceItem>, String> {
+    let mut collected = Vec::new();
+    let mut seen = HashSet::new();
+    let portrait_ratio = seed_aspect.filter(|a| *a < 0.78).map(|_| "portrait");
+
+    if let Some(q) = semantic_query.map(str::trim).filter(|s| !s.is_empty()) {
+        let filtered_q = if query_wants_illustration(q) {
+            q.to_string()
+        } else {
+            format!("{q} -anime -digital -illustration")
+        };
+        let color_opt = seed_analysis
+            .and_then(|a| wallhaven_colors_for_seed(a).into_iter().next());
+        let first = fetch_wallhaven_query(client, Some(&filtered_q), color_opt, None, "relevance")?;
+        for item in first {
+            if seen.insert(item.id.clone()) {
+                collected.push(item);
+            }
+        }
+        // If color + query was too narrow, broaden by dropping color filter while keeping query.
+        if collected.len() < 8 && color_opt.is_some() {
+            if let Ok(broader) =
+                fetch_wallhaven_query(client, Some(&filtered_q), None, None, "relevance")
+            {
+                for item in broader {
+                    if seen.insert(item.id.clone()) {
+                        collected.push(item);
+                    }
+                }
+            }
+        }
+    } else if let Some(analysis) = seed_analysis {
+        let colors = wallhaven_colors_for_seed(analysis);
+        let primary = colors.first().copied();
+        let subject = wallhaven_subject_from_hsl(analysis);
+        let q1 = "photography -anime -digital -illustration";
+        let q2 = format!("{subject} -anime -digital -illustration");
+
+        if let Ok(batch1) = fetch_wallhaven_query(client, Some(q1), primary, portrait_ratio, "favorites") {
+            for item in batch1 {
+                if seen.insert(item.id.clone()) {
+                    collected.push(item);
+                }
+            }
+        }
+        if let Ok(batch2) = fetch_wallhaven_query(client, Some(&q2), primary, None, "favorites") {
+            for item in batch2 {
+                if seen.insert(item.id.clone()) {
+                    collected.push(item);
+                }
+            }
+        }
+        if collected.len() < 12 {
+            if let Some(secondary) = colors.get(1).copied() {
+                if let Ok(batch3) =
+                    fetch_wallhaven_query(client, Some(q1), Some(secondary), None, "favorites")
+                {
+                    for item in batch3 {
+                        if seen.insert(item.id.clone()) {
+                            collected.push(item);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    collected.truncate(limit);
+    Ok(collected)
+}
+
+// ------------------------------------------------------------------ Pexels (Optional free key)
+
+fn photo_mood_query(hsl: [u16; 3], analysis: &ImageAnalysis) -> String {
+    let [h, s, _] = hsl;
+    let luma = analysis.avg_luma;
+    if s < 14 {
+        return if luma < 0.40 {
+            "dark foggy landscape".into()
+        } else {
+            "minimalist overcast photography".into()
+        };
+    }
+    match h {
+        0..=22 | 336..=360 => if luma < 0.45 { "moody crimson sunset" } else { "warm sunset silhouette" },
+        23..=55 => if luma < 0.48 { "golden field overcast" } else { "golden hour landscape" },
+        56..=154 => if luma < 0.45 { "dark misty forest" } else { "atmospheric nature" },
+        155..=210 => if luma < 0.48 { "moody ocean twilight" } else { "coastal mist" },
+        211..=255 => if luma < 0.45 { "blue hour twilight" } else { "overcast horizon" },
+        256..=335 => "twilight dusk sky",
+        _ => "atmospheric landscape",
+    }
+    .into()
+}
+
+fn search_pexels(
+    client: &Client,
+    api_key: &str,
+    query: &str,
+    color_hex: Option<&str>,
+    aspect: Option<f64>,
+    limit: usize,
+) -> Result<Vec<ReferenceItem>, String> {
+    let mut url = reqwest::Url::parse("https://api.pexels.com/v1/search")
+        .map_err(|e| e.to_string())?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("query", query.trim());
+        pairs.append_pair("per_page", &limit.clamp(1, 30).to_string());
+        if let Some(hex) = color_hex {
+            if parse_hex_rgb(hex).is_some() {
+                pairs.append_pair("color", hex);
+            }
+        }
+        if let Some(a) = aspect {
+            if a > 1.25 {
+                pairs.append_pair("orientation", "landscape");
+            } else if a < 0.80 {
+                pairs.append_pair("orientation", "portrait");
+            } else {
+                pairs.append_pair("orientation", "square");
+            }
+        }
+    }
+    let resp = client
+        .get(url)
+        .header(reqwest::header::AUTHORIZATION, api_key)
+        .send()
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().map_err(|e| e.to_string())?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let mut items = Vec::new();
+    if let Some(photos) = body.get("photos").and_then(Value::as_array) {
+        for entry in photos {
+            let Some(id) = entry.get("id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Some(src) = entry.get("src") else {
+                continue;
+            };
+            let Some(thumb_url) = src
+                .get("medium")
+                .or_else(|| src.get("small"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            let image_url = src
+                .get("large2x")
+                .or_else(|| src.get("large"))
+                .or_else(|| src.get("original"))
+                .and_then(Value::as_str)
+                .unwrap_or(thumb_url);
+            let width = entry.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = entry.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let item_aspect = match (width, height) {
+                (Some(w), Some(h)) if h > 0 => {
+                    Some((w as f64 / h as f64 * 1000.0).round() / 1000.0)
+                }
+                _ => None,
+            };
+            let title = entry
+                .get("alt")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Pexels photograph")
+                .to_string();
+            items.push(ReferenceItem {
+                id: format!("pexels:{id}"),
+                source: "pexels".into(),
+                title,
+                thumb_url: thumb_url.to_string(),
+                image_url: image_url.to_string(),
+                source_url: entry
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(String::from),
+                creator: entry
+                    .get("photographer")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from),
+                width,
+                height,
+                aspect: item_aspect,
+                similarity: None,
+                arena_block_id: None,
+                arena_channel_slug: None,
+                arena_channel_title: None,
+                tags: Vec::new(),
+                accent_color: entry
+                    .get("avg_color")
+                    .and_then(Value::as_str)
+                    .map(String::from),
+                local_path: None,
+            });
+        }
+    }
+    Ok(items)
+}
+
 fn urlencoding_segment(input: &str) -> String {
     input
         .chars()
@@ -1429,6 +2193,23 @@ fn urlencoding_segment(input: &str) -> String {
 }
 
 // ------------------------------------------------------------------ Cleveland Museum of Art (CC0)
+
+fn museum_keyword_from_hsl(hsl: [u16; 3], analysis: Option<&ImageAnalysis>) -> &'static str {
+    let [h, s, l] = hsl;
+    let luma = analysis.map(|a| a.avg_luma).unwrap_or(l as f32 / 100.0);
+    if s < 15 {
+        return if luma < 0.40 { "night" } else { "landscape" };
+    }
+    match h {
+        0..=22 | 336..=360 => "sunset",
+        23..=55 => "field",
+        56..=155 => "forest",
+        156..=205 => "sea",
+        206..=255 => if luma < 0.45 { "twilight" } else { "coast" },
+        256..=335 => "dusk",
+        _ => "landscape",
+    }
+}
 
 fn mood_query_from_hsl(hsl: [u16; 3], analysis: Option<&ImageAnalysis>) -> String {
     let [h, s, l] = hsl;
@@ -1588,6 +2369,10 @@ fn search_openverse(
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("q", query);
         pairs.append_pair("page_size", &limit.clamp(1, 30).to_string());
+        pairs.append_pair("mature", "false");
+        if !query_wants_illustration(query) {
+            pairs.append_pair("category", "photograph");
+        }
         if let Some(a) = aspect {
             if a > 1.35 {
                 pairs.append_pair("aspect_ratio", "wide");
@@ -1692,5 +2477,12 @@ mod tests {
         assert_eq!(hsl_to_hex(0.0, 1.0, 0.5), "#FF0000");
         assert_eq!(hsl_to_hex(120.0, 1.0, 0.5), "#00FF00");
         assert_eq!(hsl_to_hex(240.0, 1.0, 0.5), "#0000FF");
+    }
+
+    #[test]
+    fn snaps_mood_colors_to_wallhaven_palette() {
+        assert_eq!(nearest_wallhaven_hex((0x68, 0x0a, 0x08)), "660000");
+        assert_eq!(nearest_wallhaven_hex((0x9c, 0x6a, 0x36)), "996633");
+        assert_eq!(nearest_wallhaven_hex((0x44, 0x45, 0x54)), "424153");
     }
 }

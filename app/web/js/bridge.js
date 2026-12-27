@@ -579,3 +579,13 @@ export async function setArenaToken(token) {
   return false;
 }
 
+export async function getPexelsKeyStatus() {
+  if (hasTauri) return invoke("get_pexels_key_status");
+  return false;
+}
+
+export async function setPexelsKey(key) {
+  if (hasTauri) return invoke("set_pexels_key_cmd", { key: String(key || "") });
+  return false;
+}
+

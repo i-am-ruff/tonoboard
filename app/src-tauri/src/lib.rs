@@ -1954,6 +1954,19 @@ fn set_arena_token_cmd(db: State<'_, AppDb>, token: String) -> Result<bool, Stri
 }
 
 #[tauri::command]
+fn get_pexels_key_status(db: State<'_, AppDb>) -> Result<bool, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    Ok(references::get_pexels_key(&conn).is_some())
+}
+
+#[tauri::command]
+fn set_pexels_key_cmd(db: State<'_, AppDb>, key: String) -> Result<bool, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    references::set_pexels_key(&conn, &key)?;
+    Ok(references::get_pexels_key(&conn).is_some())
+}
+
+#[tauri::command]
 async fn analyze_card_image(
     app: tauri::AppHandle,
     src: String,
@@ -3668,6 +3681,8 @@ pub fn run() {
             pick_reference_folder,
             get_arena_token_status,
             set_arena_token_cmd,
+            get_pexels_key_status,
+            set_pexels_key_cmd,
             analyze_card_image,
             search_references_cmd,
             import_reference_image

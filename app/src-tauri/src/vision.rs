@@ -325,15 +325,139 @@ pub fn analyze_image_path(path: &Path) -> Result<ImageAnalysis, String> {
     analyze_image_bytes(&bytes)
 }
 
-/// Visual similarity score in [0.0, 1.0] combining color/tone distribution (62%) and spatial
-/// composition/contrast (38%).
+/// Visual similarity score in [0.0, 1.0] combining hue/tone distribution, L1 spatial RGB layout
+/// (sensitive to brightness/mood as well as sky-vs-ground composition) and quadrant exposure/contrast.
 pub fn visual_similarity(a: &[f32], b: &[f32]) -> f32 {
     if a.len() < SIGNATURE_LEN || b.len() < SIGNATURE_LEN {
         return 0.0;
     }
+    let hue_sim = cosine_sim(&a[0..12], &b[0..12]);
+    let luma_hist_sim = cosine_sim(&a[12..16], &b[12..16]);
+    let sat_hist_sim = cosine_sim(&a[16..20], &b[16..20]);
+    let spatial_l1 = l1_sim(&a[20..56], &b[20..56], 1.85);
+    let quad_l1 = l1_sim(&a[56..64], &b[56..64], 2.0);
+    (0.28 * hue_sim
+        + 0.14 * luma_hist_sim
+        + 0.10 * sat_hist_sim
+        + 0.34 * spatial_l1
+        + 0.14 * quad_l1)
+        .clamp(0.0, 1.0)
+}
+
+/// Rich visual moodboard similarity in [0.0, 1.0] comparing two full image analyses:
+/// hue/tone histogram + exposure/darkness match + mutedness/saturation match + L1 spatial color
+/// composition + symmetric perceptual palette distance + gentle orientation alignment.
+pub fn visual_match_score(seed: &ImageAnalysis, cand: &ImageAnalysis) -> f32 {
+    if seed.signature.len() < SIGNATURE_LEN || cand.signature.len() < SIGNATURE_LEN {
+        return 0.0;
+    }
+    let a = &seed.signature;
+    let b = &cand.signature;
+
+    let hue_sim = cosine_sim(&a[0..12], &b[0..12]);
+    let luma_hist_sim = cosine_sim(&a[12..16], &b[12..16]);
+    let sat_hist_sim = cosine_sim(&a[16..20], &b[16..20]);
+    let spatial_l1 = l1_sim(&a[20..56], &b[20..56], 2.1);
+    let quad_l1 = l1_sim(&a[56..64], &b[56..64], 2.2);
+
+    let luma_match = (1.0 - (seed.avg_luma - cand.avg_luma).abs() * 2.1).clamp(0.0, 1.0);
+    let sat_match = (1.0 - (seed.avg_sat - cand.avg_sat).abs() * 1.65).clamp(0.0, 1.0);
+    let palette_sim = palette_similarity(&seed.palette, &cand.palette);
+
+    // For near-monochrome seeds, rely more on exposure/layout/neutrality than noisy hue bins.
+    let base = if seed.avg_sat < 0.14 {
+        0.08 * hue_sim
+            + 0.14 * luma_hist_sim
+            + 0.12 * sat_hist_sim
+            + 0.22 * luma_match
+            + 0.10 * sat_match
+            + 0.24 * spatial_l1
+            + 0.10 * quad_l1
+    } else {
+        0.22 * hue_sim
+            + 0.08 * luma_hist_sim
+            + 0.05 * sat_hist_sim
+            + 0.16 * luma_match
+            + 0.09 * sat_match
+            + 0.23 * spatial_l1
+            + 0.07 * quad_l1
+            + 0.10 * palette_sim
+    };
+
+    let same_orient = (seed.aspect > 1.15 && cand.aspect > 1.15)
+        || (seed.aspect < 0.88 && cand.aspect < 0.88)
+        || ((0.88..=1.15).contains(&seed.aspect) && (0.88..=1.15).contains(&cand.aspect));
+    (0.97 * base + if same_orient { 0.03 } else { 0.0 }).clamp(0.0, 1.0)
+}
+
+/// Detect visually near-identical images (e.g. repeated frames or duplicate uploads) so feeds stay
+/// diverse while keeping distinct images in the same mood.
+pub fn signature_near_duplicate(a: &[f32], b: &[f32]) -> bool {
+    if a.len() < SIGNATURE_LEN || b.len() < SIGNATURE_LEN {
+        return false;
+    }
     let color_sim = cosine_sim(&a[0..20], &b[0..20]);
-    let spatial_sim = cosine_sim(&a[20..SIGNATURE_LEN], &b[20..SIGNATURE_LEN]);
-    (0.62 * color_sim + 0.38 * spatial_sim).clamp(0.0, 1.0)
+    let spatial_l1 = l1_sim(&a[20..56], &b[20..56], 1.5);
+    color_sim > 0.96 && spatial_l1 > 0.90
+}
+
+fn l1_sim(a: &[f32], b: &[f32], scale: f32) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mad = a
+        .iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| (x - y).abs())
+        .sum::<f32>()
+        / a.len() as f32;
+    (1.0 - mad * scale).clamp(0.0, 1.0)
+}
+
+/// Perceptually weighted RGB distance in [0.0, 1.0] between two 8-bit colors (0 = identical).
+pub fn perceptual_rgb_distance(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+    let rmean = (a.0 as f32 + b.0 as f32) * 0.5;
+    let dr = a.0 as f32 - b.0 as f32;
+    let dg = a.1 as f32 - b.1 as f32;
+    let db = a.2 as f32 - b.2 as f32;
+    let dist = (((2.0 + rmean / 256.0) * dr * dr)
+        + (4.0 * dg * dg)
+        + ((2.0 + (255.0 - rmean) / 256.0) * db * db))
+        .sqrt();
+    (dist / 765.0).clamp(0.0, 1.0)
+}
+
+fn palette_similarity(a: &[String], b: &[String]) -> f32 {
+    let pa: Vec<(u8, u8, u8)> = a
+        .iter()
+        .filter_map(|hex| parse_hex_rgba(hex).map(|c| (c.0[0], c.0[1], c.0[2])))
+        .collect();
+    let pb: Vec<(u8, u8, u8)> = b
+        .iter()
+        .filter_map(|hex| parse_hex_rgba(hex).map(|c| (c.0[0], c.0[1], c.0[2])))
+        .collect();
+    if pa.is_empty() || pb.is_empty() {
+        return 0.5;
+    }
+    let avg_a_to_b = pa
+        .iter()
+        .map(|&ca| {
+            pb.iter()
+                .map(|&cb| perceptual_rgb_distance(ca, cb))
+                .fold(1.0f32, f32::min)
+        })
+        .sum::<f32>()
+        / pa.len() as f32;
+    let avg_b_to_a = pb
+        .iter()
+        .map(|&cb| {
+            pa.iter()
+                .map(|&ca| perceptual_rgb_distance(ca, cb))
+                .fold(1.0f32, f32::min)
+        })
+        .sum::<f32>()
+        / pb.len() as f32;
+    (1.0 - (avg_a_to_b + avg_b_to_a) * 1.15).clamp(0.0, 1.0)
 }
 
 /// Blend multiple image analyses into one collective visual DNA (for few-image or whole-board
@@ -1236,8 +1360,28 @@ mod tests {
         // Blending two dark cool images preserves their dark mood and stays close to both.
         let blended = blend_analyses(&[a.clone(), b.clone()]).expect("blended analysis");
         assert!(blended.mood_tags.contains(&"dark".to_string()));
-        assert!(visual_similarity(&blended.signature, &a.signature) > 0.90);
-        assert!(visual_similarity(&blended.signature, &c.signature) < 0.70);
+        assert!(visual_similarity(&blended.signature, &a.signature) > 0.85);
+        assert!(visual_similarity(&blended.signature, &c.signature) < 0.65);
+
+        // Full moodboard score strongly separates dark teal from bright pink and prefers
+        // matching sky-over-ground spatial color layout over an inverted composition.
+        assert!(visual_match_score(&a, &b) > visual_match_score(&a, &c) + 0.35);
+        assert!(signature_near_duplicate(&a.signature, &a.signature));
+        assert!(!signature_near_duplicate(&a.signature, &c.signature));
+
+        let mut dark_sky_gold_field = RgbaImage::new(60, 40);
+        let mut gold_top_dark_bottom = RgbaImage::new(60, 40);
+        for y in 0..40 {
+            for x in 0..60 {
+                let sky = Rgba([52, 56, 58, 255]);
+                let wheat = Rgba([185, 138, 72, 255]);
+                dark_sky_gold_field.put_pixel(x, y, if y < 20 { sky } else { wheat });
+                gold_top_dark_bottom.put_pixel(x, y, if y < 20 { wheat } else { sky });
+            }
+        }
+        let f1 = analyze_dynamic_image(&DynamicImage::ImageRgba8(dark_sky_gold_field));
+        let f2 = analyze_dynamic_image(&DynamicImage::ImageRgba8(gold_top_dark_bottom));
+        assert!(visual_match_score(&f1, &f1) > visual_match_score(&f1, &f2) + 0.08);
     }
 
     #[test]
