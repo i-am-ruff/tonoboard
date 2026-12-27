@@ -13,13 +13,15 @@ use tauri::{Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
 
 mod auth;
+pub mod references;
+pub mod vision;
 
 struct AppDb(Mutex<Connection>);
 
 // The signed-in local account for the current process. Cleared on logout.
 struct AuthState(Mutex<Option<auth::SessionUser>>);
 
-const MAX_ASSET_BYTES: u64 = 100 * 1024 * 1024;
+pub(crate) const MAX_ASSET_BYTES: u64 = 100 * 1024 * 1024;
 const CURRENT_SCHEMA_VERSION: i64 = 3;
 pub const DB_FILE: &str = "khaoyu-board.db";
 const AUTO_BACKUP_PREFIX: &str = "auto-khaoyu-board-";
@@ -33,7 +35,7 @@ const BLOCKED_ASSET_EXTENSIONS: &[&str] = &[
     "exe", "msi", "bat", "cmd", "ps1", "scr", "com", "dll", "jar", "vbs", "js", "lnk",
 ];
 
-fn validate_asset_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_asset_name(name: &str) -> Result<(), String> {
     let extension = Path::new(name)
         .extension()
         .and_then(|value| value.to_str())
@@ -1248,6 +1250,7 @@ pub fn open_db_at(root: &Path) -> Result<Connection, String> {
     ensure_board_flag_columns(&conn)?;
     migrate_legacy(&conn, root)?;
     ensure_auth_schema(&conn)?;
+    references::ensure_reference_tables(&conn)?;
     normalize_timestamps(&conn)?;
     check_schema_version(&conn)?;
     Ok(conn)
@@ -1880,6 +1883,149 @@ fn restart_app(app: tauri::AppHandle) {
     app.restart();
 }
 
+#[tauri::command]
+fn get_board_updated_at(db: State<'_, AppDb>, id: String) -> Result<Option<i64>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.query_row(
+        "SELECT updated_at FROM boards WHERE id = ?1",
+        params![id],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_active_context(
+    db: State<'_, AppDb>,
+    board_id: Option<String>,
+    selected_card_ids: Vec<String>,
+) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    references::set_active_context(&conn, board_id, selected_card_ids)
+}
+
+#[tauri::command]
+fn list_reference_folders(db: State<'_, AppDb>) -> Result<Vec<String>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    references::list_reference_folders(&conn)
+}
+
+#[tauri::command]
+fn add_reference_folder(db: State<'_, AppDb>, folder: String) -> Result<Vec<String>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    references::add_reference_folder(&conn, &folder)
+}
+
+#[tauri::command]
+fn remove_reference_folder(db: State<'_, AppDb>, folder: String) -> Result<Vec<String>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    references::remove_reference_folder(&conn, &folder)
+}
+
+#[tauri::command]
+async fn pick_reference_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let folder = app
+        .dialog()
+        .file()
+        .set_title("Choose local reference image folder")
+        .blocking_pick_folder();
+    match folder {
+        None => Ok(None),
+        Some(path) => path
+            .into_path()
+            .map(|p| Some(p.to_string_lossy().to_string()))
+            .map_err(|error| error.to_string()),
+    }
+}
+
+#[tauri::command]
+fn get_arena_token_status(db: State<'_, AppDb>) -> Result<bool, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    Ok(references::get_arena_token(&conn).is_some())
+}
+
+#[tauri::command]
+fn set_arena_token_cmd(db: State<'_, AppDb>, token: String) -> Result<bool, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    references::set_arena_token(&conn, &token)?;
+    Ok(references::get_arena_token(&conn).is_some())
+}
+
+#[tauri::command]
+async fn analyze_card_image(
+    app: tauri::AppHandle,
+    src: String,
+) -> Result<vision::ImageAnalysis, String> {
+    let root = root_dir(&app)?;
+    let assets = assets_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_db_at(&root)?;
+        let trimmed = src.trim();
+        if trimmed.starts_with("data:") {
+            let img = vision::load_image_source(trimmed, &[])?;
+            return Ok(vision::analyze_dynamic_image(&img));
+        }
+        let folders = references::list_reference_folders(&conn)?;
+        let mut allowed = vec![assets.clone()];
+        for folder in folders {
+            allowed.push(PathBuf::from(folder));
+        }
+        let path = PathBuf::from(trimmed);
+        let canonical = fs::canonicalize(&path).map_err(|e| format!("cannot access image: {e}"))?;
+        let permitted = allowed.iter().any(|root_entry| {
+            fs::canonicalize(root_entry)
+                .map(|c| canonical.starts_with(&c))
+                .unwrap_or(false)
+        });
+        if !permitted {
+            return Err("image path is outside allowed directories".into());
+        }
+        references::analyze_cached(&conn, &canonical)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn search_references_cmd(
+    app: tauri::AppHandle,
+    query: references::ReferenceQuery,
+) -> Result<references::ReferenceSearchResult, String> {
+    let root = root_dir(&app)?;
+    let assets = assets_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_db_at(&root)?;
+        references::search_references(&conn, &assets, &query)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn import_reference_image(
+    app: tauri::AppHandle,
+    source_type: String,
+    source: String,
+    filename: Option<String>,
+) -> Result<references::ImportedImage, String> {
+    let root = root_dir(&app)?;
+    let assets = assets_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_db_at(&root)?;
+        references::import_image_to_assets(
+            &conn,
+            &assets,
+            &source_type,
+            &source,
+            filename.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[derive(serde::Serialize)]
 struct LinkPreviewPayload {
     data: String,
@@ -1887,7 +2033,7 @@ struct LinkPreviewPayload {
     mime: String,
 }
 
-fn blocked_preview_host(host: &str) -> bool {
+pub(crate) fn blocked_preview_host(host: &str) -> bool {
     let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
     if host == "localhost" || host.ends_with(".local") || host.is_empty() {
         return true;
@@ -3513,7 +3659,18 @@ pub fn run() {
             get_setting,
             set_setting,
             set_app_zoom,
-            restart_app
+            restart_app,
+            get_board_updated_at,
+            set_active_context,
+            list_reference_folders,
+            add_reference_folder,
+            remove_reference_folder,
+            pick_reference_folder,
+            get_arena_token_status,
+            set_arena_token_cmd,
+            analyze_card_image,
+            search_references_cmd,
+            import_reference_image
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
