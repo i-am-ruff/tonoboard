@@ -77,15 +77,26 @@ function request(method, params = {}, timeoutMs = 10000) {
   });
 }
 
-async function tool(name, args = {}) {
+async function toolRaw(name, args = {}) {
   const response = await request("tools/call", { name, arguments: args });
   const result = response.result;
   if (!result || !Array.isArray(result.content)) {
     throw new Error("malformed tool response: " + JSON.stringify(response));
   }
-  const text = result.content[0]?.text ?? "";
-  if (result.isError) throw new Error(text);
-  return JSON.parse(text);
+  if (result.isError) {
+    throw new Error(result.content.find((c) => c.type === "text")?.text || "tool error");
+  }
+  const textBlock = result.content.find((c) => c.type === "text");
+  const imageBlock = result.content.find((c) => c.type === "image") || null;
+  return {
+    data: textBlock ? JSON.parse(textBlock.text) : null,
+    image: imageBlock,
+    content: result.content,
+  };
+}
+
+async function tool(name, args = {}) {
+  return (await toolRaw(name, args)).data;
 }
 
 try {
@@ -104,7 +115,31 @@ try {
 
   const list = await request("tools/list", {});
   const names = (list.result?.tools || []).map((entry) => entry.name);
-  check("tools/list exposes the board tools", ["create_board", "create_card", "get_board", "search", "list_comments"].every((name) => names.includes(name)), names.join(", "));
+  check(
+    "tools/list exposes the board and visual tools",
+    [
+      "get_active_context",
+      "create_board",
+      "create_card",
+      "get_board",
+      "view_board",
+      "get_card_image",
+      "add_image_card",
+      "search_references",
+      "batch_edit",
+      "arrange_cards",
+      "search",
+      "list_comments",
+    ].every((name) => names.includes(name)),
+    names.join(", ")
+  );
+
+  const activeCtx = await tool("get_active_context", {});
+  check(
+    "get_active_context returns structured context",
+    Array.isArray(activeCtx.selectedCardIds) && Array.isArray(activeCtx.referenceFolders),
+    JSON.stringify(activeCtx)
+  );
 
   const board = await tool("create_board", { title: "MCP test project" });
   check("create_board returns an id", typeof board.board_id === "string" && board.board_id.startsWith("b_"), board.board_id);
@@ -200,6 +235,123 @@ try {
     to_card_id: commentCard.card.id,
   });
   check("connect_cards adds a connection", Boolean(connected.connection?.id));
+
+  // Visual MCP tools: add_image_card (base64 PNG), get_card_image, view_board (canvas + contact_sheet),
+  // batch_edit, section cards, arrange_cards (masonry + wrap_section) and local search_references.
+  const tinyPngBase64 = fs
+    .readFileSync(path.join(root, "app", "web", "assets", "favicon-32.png"))
+    .toString("base64");
+  const addedImg = await tool("add_image_card", {
+    board_id: board.board_id,
+    source_type: "base64",
+    source: tinyPngBase64,
+    filename: "red-swatch.png",
+    caption: "Mood ref",
+    tags: ["crimson", "moody"],
+  });
+  check(
+    "add_image_card stores asset locally and extracts palette",
+    addedImg.card?.type === "image" &&
+      typeof addedImg.card?.src === "string" &&
+      fs.existsSync(addedImg.card.src) &&
+      Array.isArray(addedImg.analysis?.palette) &&
+      addedImg.analysis.palette.length >= 1,
+    JSON.stringify(addedImg.analysis)
+  );
+
+  const cardImg = await toolRaw("get_card_image", {
+    board_id: board.board_id,
+    card_id: addedImg.card.id,
+    max_px: 256,
+  });
+  check(
+    "get_card_image returns a native MCP image block and metadata",
+    cardImg.image?.type === "image" &&
+      typeof cardImg.image?.data === "string" &&
+      cardImg.image.data.length > 20 &&
+      cardImg.data?.cardId === addedImg.card.id,
+    `${cardImg.image?.mimeType} len=${cardImg.image?.data?.length}`
+  );
+
+  const batch = await tool("batch_edit", {
+    board_id: board.board_id,
+    operations: [
+      { op: "create_card", ref: "sec", type: "section", title: "Color Mood", section_color: "#DDEBF7", x: 60, y: 400 },
+      { op: "create_card", ref: "c1", type: "color", color: "#4AA3A3", x: 100, y: 460 },
+      { op: "create_card", ref: "c2", type: "note", text: "Linked note", x: 400, y: 460 },
+      { op: "connect_cards", from_card_id: "c1", to_card_id: "c2" },
+    ],
+  });
+  check(
+    "batch_edit atomically creates section, cards and connections",
+    batch.applied === 4 && batch.createdIds?.length === 3 && batch.connectionsAdded === 1,
+    JSON.stringify(batch)
+  );
+
+  const arranged = await tool("arrange_cards", {
+    board_id: board.board_id,
+    card_ids: [addedImg.card.id, batch.createdIds[1], batch.createdIds[2]],
+    layout: "masonry",
+    columns: 2,
+    gap: 20,
+    origin_x: 100,
+    origin_y: 100,
+    wrap_section: { title: "Curated Grid", color: "#E4DFEC" },
+  });
+  check(
+    "arrange_cards lays out cards in masonry and wraps a section",
+    arranged.arranged === 3 && typeof arranged.sectionId === "string" && arranged.sectionId.startsWith("section_"),
+    JSON.stringify(arranged)
+  );
+
+  const canvasView = await toolRaw("view_board", {
+    board_id: board.board_id,
+    mode: "canvas",
+    max_width: 800,
+  });
+  check(
+    "view_board canvas returns image overview and numbered legend",
+    canvasView.image?.type === "image" &&
+      canvasView.image.data.length > 100 &&
+      Array.isArray(canvasView.data?.legend) &&
+      canvasView.data.legend.length >= 4,
+    `legend=${canvasView.data?.legend?.length} mime=${canvasView.image?.mimeType}`
+  );
+
+  const sheetView = await toolRaw("view_board", {
+    board_id: board.board_id,
+    mode: "contact_sheet",
+    max_width: 800,
+  });
+  check(
+    "view_board contact_sheet returns visual tile sheet",
+    sheetView.image?.type === "image" &&
+      sheetView.data?.legend?.some((entry) => entry.cardId === addedImg.card.id),
+    `legend=${sheetView.data?.legend?.length}`
+  );
+
+  const nestedLinked = await tool("create_board", {
+    title: "Linked child",
+    parent_id: board.board_id,
+    link_on_parent: true,
+  });
+  check(
+    "create_board link_on_parent places a board card on parent",
+    typeof nestedLinked.parentCardId === "string" && nestedLinked.parentCardId.startsWith("board_"),
+    JSON.stringify(nestedLinked)
+  );
+
+  const localRefs = await toolRaw("search_references", {
+    source: "local",
+    similar_to_board_id: board.board_id,
+    similar_to_card_id: addedImg.card.id,
+    include_contact_sheet: true,
+  });
+  check(
+    "search_references runs offline local mode without error",
+    Array.isArray(localRefs.data?.items),
+    JSON.stringify({ count: localRefs.data?.count, sources: localRefs.data?.sourcesUsed })
+  );
 
   await tool("delete_board", { board_id: board.board_id });
   const afterDelete = await tool("list_boards", {});

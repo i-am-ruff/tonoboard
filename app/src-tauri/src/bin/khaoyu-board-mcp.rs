@@ -1,7 +1,10 @@
 // MCP (Model Context Protocol) stdio server for Khaoyu Board.
 //
-// It shares the same SQLite database as the desktop app, so an agent can read and edit boards while
-// the app is open (SQLite WAL allows concurrent readers/writers). Run it from any MCP client:
+// It shares the same SQLite database and asset folder as the desktop app, so an agent can inspect
+// boards visually (via native MCP image blocks), search references, import images and reorganize
+// layouts while the app is open (SQLite WAL allows concurrent readers/writers).
+//
+// Run it from any MCP client:
 //
 //   khaoyu-board-mcp.exe
 //
@@ -11,20 +14,28 @@
 // Transport: newline-delimited JSON-RPC 2.0 on stdin/stdout; logs go to stderr only.
 
 use khaoyu_board_lib::{
-    delete_board_tree, list_board_meta, migrate_legacy_data_dir, open_db_at, read_doc, write_doc,
-    write_doc_checked, DB_FILE,
+    delete_board_tree, list_board_meta, migrate_legacy_data_dir, open_db_at, read_doc, references,
+    vision, write_doc, write_doc_checked, DB_FILE,
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const CARD_TYPES: [&str; 16] = [
+const CARD_TYPES: [&str; 17] = [
     "note", "heading", "link", "todo", "document", "comment", "table", "color", "sketch", "image",
-    "audio", "video", "map", "file", "board", "column",
+    "audio", "video", "map", "file", "board", "column", "section",
 ];
+
+enum ToolResponse {
+    Json(Value),
+    WithImage {
+        image: vision::EncodedImage,
+        data: Value,
+    },
+}
 
 fn main() {
     let root = data_root();
@@ -44,6 +55,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let assets_dir = root.join("assets");
     eprintln!("khaoyu-board-mcp: serving {}", root.join(DB_FILE).display());
 
     let stdin = io::stdin();
@@ -80,7 +92,7 @@ fn main() {
             continue;
         }
         let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
-        let response = match handle(&conn, &method, &params) {
+        let response = match handle(&conn, &assets_dir, &method, &params) {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             Err(error) => json!({
                 "jsonrpc": "2.0",
@@ -95,12 +107,17 @@ fn main() {
     }
 }
 
-fn handle(conn: &Connection, method: &str, params: &Value) -> Result<Value, String> {
+fn handle(
+    conn: &Connection,
+    assets_dir: &Path,
+    method: &str,
+    params: &Value,
+) -> Result<Value, String> {
     match method {
         "initialize" => Ok(initialize_result(params)),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
-        "tools/call" => call_tool(conn, params),
+        "tools/call" => call_tool(conn, assets_dir, params),
         "resources/list" => Ok(json!({ "resources": [] })),
         "prompts/list" => Ok(json!({ "prompts": [] })),
         "logging/setLevel" => Ok(json!({})),
@@ -124,11 +141,11 @@ fn initialize_result(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "khaoyu-board", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Local-first Khaoyu Board boards in SQLite. Read tools: list_boards, get_board, get_board_json, get_card, search, list_comments. Write tools: create_board, update_board, delete_board, create_card, update_card, delete_card, add_comment, connect_cards. Boards form a tree through parentId; nested boards stay inside their project."
+        "instructions": "Local-first Khaoyu Board boards in SQLite with visual inspection and reference discovery. Start with get_active_context (to see what board/card the user selected in the desktop app) or list_boards. Visual tools: view_board (renders a spatial canvas or numbered contact sheet image + card ID legend), get_card_image (returns the actual image + palette/mood analysis), search_references (searches local reference folders, Are.na v3 channels/block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse, returning a numbered contact sheet image + URLs), add_image_card (imports from URL, local file path, or base64 directly into local assets with auto aspect ratio). Write & organize tools: create_board, update_board, delete_board, create_card, update_card, delete_card, batch_edit (atomic multi-op), arrange_cards (masonry/grid/row/column + optional colored section), add_comment, connect_cards."
     })
 }
 
-fn call_tool(conn: &Connection, params: &Value) -> Result<Value, String> {
+fn call_tool(conn: &Connection, assets_dir: &Path, params: &Value) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -137,9 +154,22 @@ fn call_tool(conn: &Connection, params: &Value) -> Result<Value, String> {
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    match dispatch(conn, name, &args) {
-        Ok(value) => Ok(json!({
+    match dispatch(conn, assets_dir, name, &args) {
+        Ok(ToolResponse::Json(value)) => Ok(json!({
             "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() }]
+        })),
+        Ok(ToolResponse::WithImage { image, data }) => Ok(json!({
+            "content": [
+                {
+                    "type": "image",
+                    "data": image.base64,
+                    "mimeType": image.mime_type
+                },
+                {
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&data).unwrap_or_default()
+                }
+            ]
         })),
         Err(error) => Ok(json!({
             "content": [{ "type": "text", "text": error }],
@@ -148,22 +178,34 @@ fn call_tool(conn: &Connection, params: &Value) -> Result<Value, String> {
     }
 }
 
-fn dispatch(conn: &Connection, name: &str, args: &Value) -> Result<Value, String> {
+fn dispatch(
+    conn: &Connection,
+    assets_dir: &Path,
+    name: &str,
+    args: &Value,
+) -> Result<ToolResponse, String> {
     match name {
-        "list_boards" => tool_list_boards(conn),
-        "get_board" => tool_get_board(conn, args),
-        "get_board_json" => tool_get_board_json(conn, args),
-        "get_card" => tool_get_card(conn, args),
-        "create_board" => tool_create_board(conn, args),
-        "update_board" => tool_update_board(conn, args),
-        "delete_board" => tool_delete_board(conn, args),
-        "create_card" => tool_create_card(conn, args),
-        "update_card" => tool_update_card(conn, args),
-        "delete_card" => tool_delete_card(conn, args),
-        "add_comment" => tool_add_comment(conn, args),
-        "connect_cards" => tool_connect_cards(conn, args),
-        "search" => tool_search(conn, args),
-        "list_comments" => tool_list_comments(conn, args),
+        "get_active_context" => tool_get_active_context(conn).map(ToolResponse::Json),
+        "list_boards" => tool_list_boards(conn).map(ToolResponse::Json),
+        "get_board" => tool_get_board(conn, args).map(ToolResponse::Json),
+        "get_board_json" => tool_get_board_json(conn, args).map(ToolResponse::Json),
+        "view_board" => tool_view_board(conn, assets_dir, args),
+        "get_card" => tool_get_card(conn, args).map(ToolResponse::Json),
+        "get_card_image" => tool_get_card_image(conn, assets_dir, args),
+        "add_image_card" => tool_add_image_card(conn, assets_dir, args).map(ToolResponse::Json),
+        "search_references" => tool_search_references(conn, assets_dir, args),
+        "create_board" => tool_create_board(conn, args).map(ToolResponse::Json),
+        "update_board" => tool_update_board(conn, args).map(ToolResponse::Json),
+        "delete_board" => tool_delete_board(conn, args).map(ToolResponse::Json),
+        "create_card" => tool_create_card(conn, args).map(ToolResponse::Json),
+        "update_card" => tool_update_card(conn, args).map(ToolResponse::Json),
+        "delete_card" => tool_delete_card(conn, args).map(ToolResponse::Json),
+        "batch_edit" => tool_batch_edit(conn, args).map(ToolResponse::Json),
+        "arrange_cards" => tool_arrange_cards(conn, args).map(ToolResponse::Json),
+        "add_comment" => tool_add_comment(conn, args).map(ToolResponse::Json),
+        "connect_cards" => tool_connect_cards(conn, args).map(ToolResponse::Json),
+        "search" => tool_search(conn, args).map(ToolResponse::Json),
+        "list_comments" => tool_list_comments(conn, args).map(ToolResponse::Json),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -173,13 +215,18 @@ fn dispatch(conn: &Connection, name: &str, args: &Value) -> Result<Value, String
 fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
+            "name": "get_active_context",
+            "description": "Return the board and card(s) currently open and selected in the desktop app, plus configured local reference folders. Use this when the user refers to 'this board' or 'the image I selected'.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
             "name": "list_boards",
             "description": "List every board as a tree: id, title, parentId, updatedAt, card count, archivedAt and trashedAt. Root boards (parentId null) are the projects shown on the home screen.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
             "name": "get_board",
-            "description": "Read one board with card geometry, type and a short summary per card, plus connections.",
+            "description": "Read one board with card geometry, type, tags, palette and a short summary per card, plus connections.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "board_id": { "type": "string" } },
@@ -198,6 +245,20 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "view_board",
+            "description": "Visually inspect a board in one call. Returns an MCP image block showing rendered image cards, colors and sections with numbered #1..#N badges, plus a JSON legend mapping each badge number to its card_id, coordinates, tags and palette. Use mode='contact_sheet' for high-legibility moodboard inspection or mode='canvas' (default) to see spatial layout.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["canvas", "contact_sheet"] },
+                    "max_width": { "type": "integer", "minimum": 480, "maximum": 1800 }
+                },
+                "required": ["board_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "get_card",
             "description": "Return one card with all of its fields.",
             "inputSchema": {
@@ -211,13 +272,71 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "get_card_image",
+            "description": "Return the actual visual image of an image card (or link card header) as a native MCP image block alongside its dimensions, extracted 5-color mood palette, mood tags, caption and user tags.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string" },
+                    "card_id": { "type": "string" },
+                    "max_px": { "type": "integer", "minimum": 64, "maximum": 2048 }
+                },
+                "required": ["board_id", "card_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "add_image_card",
+            "description": "Import an image from a remote URL, local file path, or base64 payload into local Khaoyu Board assets and place it on a board with exact aspect ratio, extracted color palette and optional caption/tags/source attribution.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string" },
+                    "source_type": { "type": "string", "enum": ["url", "path", "base64"] },
+                    "source": { "type": "string" },
+                    "filename": { "type": "string" },
+                    "caption": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "source_url": { "type": "string" },
+                    "arena_block_id": { "type": "integer" },
+                    "arena_channel_slug": { "type": "string" },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "parent_id": { "type": "string" },
+                    "near_card_id": { "type": "string" }
+                },
+                "required": ["board_id", "source_type", "source"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "search_references",
+            "description": "Discover visual inspiration references across local reference folders/boards (pixel visual similarity), Are.na v3 curated channels and block-connection graphs ('More like this'), Cleveland Museum of Art CC0 collection, and Openverse. Returns a numbered #1..#N contact sheet image so you can visually pick matching references and add them via add_image_card.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "source": { "type": "string", "enum": ["all", "similar", "local", "arena", "museum", "openverse"] },
+                    "similar_to_board_id": { "type": "string" },
+                    "similar_to_card_id": { "type": "string" },
+                    "arena_block_id": { "type": "integer" },
+                    "arena_channel_slug": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 24 },
+                    "include_contact_sheet": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "create_board",
-            "description": "Create a board. Omit parent_id for a new root project; pass parent_id to create a nested board inside a project.",
+            "description": "Create a board. Omit parent_id for a new root project; pass parent_id to create a nested board inside a project. Set link_on_parent=true to also place a linked board card on the parent board.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string" },
-                    "parent_id": { "type": "string" }
+                    "parent_id": { "type": "string" },
+                    "link_on_parent": { "type": "boolean" }
                 },
                 "additionalProperties": false
             }
@@ -251,7 +370,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "create_card",
-            "description": "Create a card on a board. Common fields can be passed directly (text, title, url, color, caption, query, target_board_id, items, messages) and any extra card fields via the fields object.",
+            "description": "Create a card on a board (including note, heading, link, todo, document, comment, table, color, sketch, image, file, board, column, section). Pass common fields directly and any extra card fields via fields.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -267,6 +386,8 @@ fn tool_definitions() -> Vec<Value> {
                     "url": { "type": "string" },
                     "caption": { "type": "string" },
                     "color": { "type": "string" },
+                    "section_color": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
                     "query": { "type": "string" },
                     "target_board_id": { "type": "string" },
                     "items": { "type": "array", "items": { "type": "string" } },
@@ -279,7 +400,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "update_card",
-            "description": "Merge fields into an existing card (for example text, title, x, y, w, h, color, items, messages, checked state).",
+            "description": "Merge fields into an existing card (for example text, title, caption, tags, x, y, w, h, customHeight, color, sectionColor, items, messages).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -301,6 +422,48 @@ fn tool_definitions() -> Vec<Value> {
                     "card_id": { "type": "string" }
                 },
                 "required": ["board_id", "card_id"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "batch_edit",
+            "description": "Atomically apply multiple create_card, update_card, delete_card and connect_cards operations on one board in a single SQLite transaction. Optional 'ref' on create_card lets later connect_cards/update_card ops refer to the newly created card.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string" },
+                    "operations": {
+                        "type": "array",
+                        "items": { "type": "object" }
+                    }
+                },
+                "required": ["board_id", "operations"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "arrange_cards",
+            "description": "Arrange cards cleanly without overlap in a masonry, grid, row, or column layout, optionally wrapping them inside a colored section backdrop.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string" },
+                    "card_ids": { "type": "array", "items": { "type": "string" } },
+                    "layout": { "type": "string", "enum": ["masonry", "grid", "row", "column"] },
+                    "columns": { "type": "integer", "minimum": 1, "maximum": 12 },
+                    "gap": { "type": "number", "minimum": 0, "maximum": 200 },
+                    "origin_x": { "type": "number" },
+                    "origin_y": { "type": "number" },
+                    "wrap_section": {
+                        "type": "object",
+                        "properties": {
+                            "title": { "type": "string" },
+                            "color": { "type": "string" }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "required": ["board_id", "layout"],
                 "additionalProperties": false
             }
         }),
@@ -335,7 +498,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "search",
-            "description": "Search board titles and card text. Returns matching boards and cards with a snippet.",
+            "description": "Search board titles, card text, captions and tags. Returns matching boards and cards with a snippet.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -361,6 +524,45 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
     ]
+}
+
+fn tool_get_active_context(conn: &Connection) -> Result<Value, String> {
+    let ctx = references::get_active_context(conn)?;
+    let folders = references::list_reference_folders(conn).unwrap_or_default();
+    let mut board_title = None;
+    let mut selected_cards: Vec<Value> = Vec::new();
+    if let Some(board_id) = ctx.board_id.as_deref() {
+        if let Ok(doc) = load_doc(conn, board_id) {
+            board_title = doc.get("title").and_then(Value::as_str).map(String::from);
+            for card_id in &ctx.selected_card_ids {
+                if let Some(card) = find_card(&doc, card_id) {
+                    selected_cards.push(json!({
+                        "id": card.get("id"),
+                        "type": card.get("type"),
+                        "x": card.get("x"),
+                        "y": card.get("y"),
+                        "w": card.get("w"),
+                        "h": card.get("h"),
+                        "caption": card.get("caption"),
+                        "title": card.get("title"),
+                        "tags": card.get("tags").cloned().unwrap_or_else(|| json!([])),
+                        "palette": card.get("palette").cloned().unwrap_or_else(|| json!([])),
+                        "sourceUrl": card.get("sourceUrl"),
+                        "arenaBlockId": card.get("arenaBlockId"),
+                        "summary": card_summary(card),
+                    }));
+                }
+            }
+        }
+    }
+    Ok(json!({
+        "activeBoardId": ctx.board_id,
+        "activeBoardTitle": board_title,
+        "selectedCardIds": ctx.selected_card_ids,
+        "selectedCards": selected_cards,
+        "updatedAt": ctx.updated_at,
+        "referenceFolders": folders,
+    }))
 }
 
 fn tool_list_boards(conn: &Connection) -> Result<Value, String> {
@@ -415,6 +617,8 @@ fn tool_get_board(conn: &Connection, args: &Value) -> Result<Value, String> {
                         "h": card.get("h"),
                         "parentId": card.get("parentId"),
                         "z": card.get("z"),
+                        "tags": card.get("tags").cloned().unwrap_or_else(|| json!([])),
+                        "palette": card.get("palette").cloned().unwrap_or_else(|| json!([])),
                         "summary": card_summary(card),
                     })
                 })
@@ -441,6 +645,40 @@ fn tool_get_board_json(conn: &Connection, args: &Value) -> Result<Value, String>
     load_doc(conn, board_id)
 }
 
+fn tool_view_board(
+    conn: &Connection,
+    assets_dir: &Path,
+    args: &Value,
+) -> Result<ToolResponse, String> {
+    let board_id = required_str(args, "board_id")?;
+    let mode_str = args
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("canvas");
+    let mode = match mode_str {
+        "contact_sheet" => vision::RenderMode::ContactSheet,
+        "canvas" => vision::RenderMode::Canvas,
+        other => return Err(format!("unsupported mode: {other}")),
+    };
+    let max_width = args
+        .get("max_width")
+        .and_then(Value::as_u64)
+        .unwrap_or(1280)
+        .clamp(480, 1800) as u32;
+    let doc = load_doc(conn, board_id)?;
+    let (image, legend) = vision::render_board_overview(&doc, assets_dir, mode, max_width)?;
+    let data = json!({
+        "boardId": doc.get("id"),
+        "title": doc.get("title"),
+        "mode": mode_str,
+        "imageWidth": image.width,
+        "imageHeight": image.height,
+        "shownCount": legend.len(),
+        "legend": legend,
+    });
+    Ok(ToolResponse::WithImage { image, data })
+}
+
 fn tool_get_card(conn: &Connection, args: &Value) -> Result<Value, String> {
     let board_id = required_str(args, "board_id")?;
     let card_id = required_str(args, "card_id")?;
@@ -450,9 +688,286 @@ fn tool_get_card(conn: &Connection, args: &Value) -> Result<Value, String> {
         .ok_or_else(|| format!("card not found: {card_id}"))
 }
 
+fn tool_get_card_image(
+    conn: &Connection,
+    assets_dir: &Path,
+    args: &Value,
+) -> Result<ToolResponse, String> {
+    let board_id = required_str(args, "board_id")?;
+    let card_id = required_str(args, "card_id")?;
+    let max_px = args
+        .get("max_px")
+        .and_then(Value::as_u64)
+        .unwrap_or(1024)
+        .clamp(64, 2048) as u32;
+    let doc = load_doc(conn, board_id)?;
+    let card = find_card(&doc, card_id).ok_or_else(|| format!("card not found: {card_id}"))?;
+    let src = card
+        .get("src")
+        .or_else(|| card.get("headerImage"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "this card does not contain an image".to_string())?;
+
+    let decoded = if src.starts_with("http://") || src.starts_with("https://") {
+        let client = references::build_http_client(12)?;
+        let (bytes, _) = references::fetch_remote_image_bytes(&client, src, 20 * 1024 * 1024)?;
+        vision::decode_image_bytes(&bytes)?
+    } else {
+        let folders = references::list_reference_folders(conn).unwrap_or_default();
+        let mut allowed: Vec<PathBuf> = vec![assets_dir.to_path_buf()];
+        for folder in folders {
+            allowed.push(PathBuf::from(folder));
+        }
+        let root_refs: Vec<&Path> = allowed.iter().map(PathBuf::as_path).collect();
+        vision::load_image_source(src, &root_refs)?
+    };
+    let analysis = vision::analyze_dynamic_image(&decoded);
+    let image = vision::encode_image_for_mcp(&decoded, max_px)?;
+    let data = json!({
+        "boardId": board_id,
+        "cardId": card_id,
+        "type": card.get("type"),
+        "caption": card.get("caption"),
+        "title": card.get("title"),
+        "tags": card.get("tags").cloned().unwrap_or_else(|| json!([])),
+        "sourceUrl": card.get("sourceUrl"),
+        "arenaBlockId": card.get("arenaBlockId"),
+        "arenaChannelSlug": card.get("arenaChannelSlug"),
+        "dimensions": { "width": analysis.width, "height": analysis.height, "aspect": analysis.aspect },
+        "palette": analysis.palette,
+        "dominantHsl": analysis.dominant_hsl,
+        "moodTags": analysis.mood_tags,
+    });
+    Ok(ToolResponse::WithImage { image, data })
+}
+
+fn tool_add_image_card(
+    conn: &Connection,
+    assets_dir: &Path,
+    args: &Value,
+) -> Result<Value, String> {
+    let board_id = required_str(args, "board_id")?;
+    let source_type = required_str(args, "source_type")?;
+    let source = required_str(args, "source")?;
+    let filename = optional_str(args, "filename");
+    let mut doc = load_doc(conn, board_id)?;
+
+    let imported = references::import_image_to_assets(
+        conn,
+        assets_dir,
+        source_type,
+        source,
+        filename.as_deref(),
+    )?;
+
+    let width = args
+        .get("width")
+        .and_then(Value::as_f64)
+        .unwrap_or(280.0)
+        .clamp(120.0, 1600.0);
+    let aspect = imported.analysis.aspect.max(0.15);
+    let height = (width / aspect).round().max(70.0) + 24.0;
+
+    let (x, y) = if args.get("x").and_then(Value::as_f64).is_some()
+        || args.get("y").and_then(Value::as_f64).is_some()
+    {
+        (
+            args.get("x").and_then(Value::as_f64).unwrap_or(120.0),
+            args.get("y").and_then(Value::as_f64).unwrap_or(120.0),
+        )
+    } else if let Some(near_id) = args.get("near_card_id").and_then(Value::as_str) {
+        free_spot_near(&doc, Some(near_id), width, height)
+    } else {
+        free_spot_near(&doc, None, width, height)
+    };
+
+    let parent = optional_str(args, "parent_id");
+    let cards_ref = doc.get("cards").and_then(Value::as_array);
+    let max_z = cards_ref
+        .map(|cards| {
+            cards
+                .iter()
+                .filter_map(|card| card.get("z").and_then(Value::as_f64))
+                .fold(0.0, f64::max)
+        })
+        .unwrap_or(0.0);
+    let order = parent
+        .as_deref()
+        .map(|pid| {
+            cards_ref
+                .map(|cards| {
+                    cards
+                        .iter()
+                        .filter(|c| c.get("parentId").and_then(Value::as_str) == Some(pid))
+                        .count()
+                })
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+
+    let mut card = json!({
+        "id": format!("image_{}", uuid::Uuid::new_v4().simple()),
+        "type": "image",
+        "x": x.round(),
+        "y": y.round(),
+        "w": width.round(),
+        "h": height.round(),
+        "z": max_z + 1.0,
+        "parentId": parent,
+        "order": order,
+        "src": imported.path,
+        "aspect": imported.analysis.aspect,
+        "caption": optional_str(args, "caption").unwrap_or_default(),
+        "palette": imported.analysis.palette,
+        "moodTags": imported.analysis.mood_tags,
+    });
+    if let Some(obj) = card.as_object_mut() {
+        if let Some(tags) = args.get("tags").and_then(Value::as_array) {
+            let clean: Vec<Value> = tags
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| json!(s))
+                .collect();
+            if !clean.is_empty() {
+                obj.insert("tags".into(), json!(clean));
+            }
+        }
+        if let Some(source_url) = optional_str(args, "source_url") {
+            if !source_url.trim().is_empty() {
+                obj.insert("sourceUrl".into(), json!(source_url.trim()));
+            }
+        }
+        if let Some(block_id) = args.get("arena_block_id").and_then(Value::as_u64) {
+            obj.insert("arenaBlockId".into(), json!(block_id));
+        }
+        if let Some(slug) = optional_str(args, "arena_channel_slug") {
+            if !slug.trim().is_empty() {
+                obj.insert("arenaChannelSlug".into(), json!(slug.trim()));
+            }
+        }
+    }
+
+    let cards = doc
+        .get_mut("cards")
+        .and_then(Value::as_array_mut)
+        .ok_or("board has no cards array")?;
+    cards.push(card.clone());
+    save_doc(conn, &mut doc)?;
+
+    Ok(json!({
+        "board_id": board_id,
+        "card": card,
+        "analysis": {
+            "width": imported.analysis.width,
+            "height": imported.analysis.height,
+            "aspect": imported.analysis.aspect,
+            "palette": imported.analysis.palette,
+            "moodTags": imported.analysis.mood_tags,
+        }
+    }))
+}
+
+fn tool_search_references(
+    conn: &Connection,
+    assets_dir: &Path,
+    args: &Value,
+) -> Result<ToolResponse, String> {
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(12)
+        .clamp(1, 24) as usize;
+    let include_sheet = args
+        .get("include_contact_sheet")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let req = references::ReferenceQuery {
+        query: optional_str(args, "query"),
+        source: optional_str(args, "source"),
+        seed_board_id: optional_str(args, "similar_to_board_id"),
+        seed_card_id: optional_str(args, "similar_to_card_id"),
+        arena_block_id: args.get("arena_block_id").and_then(Value::as_u64),
+        arena_channel_slug: optional_str(args, "arena_channel_slug"),
+        limit: Some(limit),
+        ..Default::default()
+    };
+
+    let result = references::search_references(conn, assets_dir, &req)?;
+    let numbered: Vec<Value> = result
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            json!({
+                "index": i + 1,
+                "id": item.id,
+                "source": item.source,
+                "title": item.title,
+                "imageUrl": item.image_url,
+                "sourceUrl": item.source_url,
+                "creator": item.creator,
+                "width": item.width,
+                "height": item.height,
+                "aspect": item.aspect,
+                "similarity": item.similarity,
+                "arenaBlockId": item.arena_block_id,
+                "arenaChannelSlug": item.arena_channel_slug,
+                "arenaChannelTitle": item.arena_channel_title,
+                "tags": item.tags,
+                "accentColor": item.accent_color,
+                "localPath": item.local_path,
+            })
+        })
+        .collect();
+
+    let payload = json!({
+        "effectiveQuery": result.effective_query,
+        "sourcesUsed": result.sources_used,
+        "warnings": result.warnings,
+        "seedPalette": result.seed_analysis.as_ref().map(|a| &a.palette),
+        "seedMoodTags": result.seed_analysis.as_ref().map(|a| &a.mood_tags),
+        "count": numbered.len(),
+        "items": numbered,
+    });
+
+    if include_sheet && !result.items.is_empty() {
+        let client = references::build_http_client(8)?;
+        let folders = references::list_reference_folders(conn).unwrap_or_default();
+        let mut allowed_roots = vec![assets_dir.to_path_buf()];
+        for folder in folders {
+            allowed_roots.push(PathBuf::from(folder));
+        }
+        let tiles: Vec<(usize, Option<image::DynamicImage>, Option<String>)> = result
+            .items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let thumb = references::load_reference_thumbnail(&client, item, &allowed_roots);
+                (idx + 1, thumb, item.accent_color.clone())
+            })
+            .collect();
+        let sheet = vision::render_reference_contact_sheet(&tiles, 1080)?;
+        return Ok(ToolResponse::WithImage {
+            image: sheet,
+            data: payload,
+        });
+    }
+
+    Ok(ToolResponse::Json(payload))
+}
+
 fn tool_create_board(conn: &Connection, args: &Value) -> Result<Value, String> {
     let title = optional_str(args, "title").unwrap_or_else(|| "Untitled project".to_string());
     let parent = optional_str(args, "parent_id");
+    let link_on_parent = args
+        .get("link_on_parent")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if let Some(parent_id) = parent.as_deref() {
         let _parent_doc = load_doc(conn, parent_id)?;
     }
@@ -469,11 +984,37 @@ fn tool_create_board(conn: &Connection, args: &Value) -> Result<Value, String> {
         "connections": [],
     });
     write_doc(conn, &doc)?;
-    let id = doc.get("id").cloned().unwrap_or_default();
+    let id = doc
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let mut parent_card_id = None;
+    if link_on_parent {
+        if let Some(parent_id) = parent.as_deref() {
+            let mut parent_doc = load_doc(conn, parent_id)?;
+            let (x, y) = free_spot_near(&parent_doc, None, 260.0, 180.0);
+            let card_args = json!({
+                "x": x,
+                "y": y,
+                "title": doc.get("title"),
+                "target_board_id": &id,
+            });
+            let card = new_card(&parent_doc, "board", &card_args)?;
+            parent_card_id = card.get("id").and_then(Value::as_str).map(String::from);
+            if let Some(cards) = parent_doc.get_mut("cards").and_then(Value::as_array_mut) {
+                cards.push(card);
+            }
+            save_doc(conn, &mut parent_doc)?;
+        }
+    }
+
     Ok(json!({
         "board_id": id,
         "title": doc.get("title"),
         "parentId": doc.get("parentId"),
+        "parentCardId": parent_card_id,
     }))
 }
 
@@ -572,10 +1113,7 @@ fn tool_update_card(conn: &Connection, args: &Value) -> Result<Value, String> {
     Ok(json!({ "board_id": board_id, "card": updated }))
 }
 
-fn tool_delete_card(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
-    let card_id = required_str(args, "card_id")?;
-    let mut doc = load_doc(conn, board_id)?;
+fn delete_card_in_doc(doc: &mut Value, card_id: &str) -> Result<(), String> {
     let mut remove: HashSet<String> = HashSet::new();
     remove.insert(card_id.to_string());
     {
@@ -613,8 +1151,328 @@ fn tool_delete_card(conn: &Connection, args: &Value) -> Result<Value, String> {
             !remove.contains(from) && !remove.contains(to)
         });
     }
+    Ok(())
+}
+
+fn tool_delete_card(conn: &Connection, args: &Value) -> Result<Value, String> {
+    let board_id = required_str(args, "board_id")?;
+    let card_id = required_str(args, "card_id")?;
+    let mut doc = load_doc(conn, board_id)?;
+    delete_card_in_doc(&mut doc, card_id)?;
     save_doc(conn, &mut doc)?;
     Ok(json!({ "board_id": board_id, "card_id": card_id, "deleted": true }))
+}
+
+fn tool_batch_edit(conn: &Connection, args: &Value) -> Result<Value, String> {
+    let board_id = required_str(args, "board_id")?;
+    let operations = args
+        .get("operations")
+        .and_then(Value::as_array)
+        .ok_or("operations array required")?;
+    if operations.is_empty() {
+        return Err("operations array must not be empty".into());
+    }
+    if operations.len() > 200 {
+        return Err("batch_edit supports at most 200 operations per call".into());
+    }
+
+    let mut doc = load_doc(conn, board_id)?;
+    let mut ref_map: HashMap<String, String> = HashMap::new();
+    let mut created_ids: Vec<String> = Vec::new();
+    let mut updated_ids: Vec<String> = Vec::new();
+    let mut deleted_ids: Vec<String> = Vec::new();
+    let mut connections_added = 0usize;
+
+    let resolve_id = |raw: &str, map: &HashMap<String, String>| -> String {
+        map.get(raw).cloned().unwrap_or_else(|| raw.to_string())
+    };
+
+    for (idx, op) in operations.iter().enumerate() {
+        let kind = op
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("operation #{idx} missing 'op'"))?;
+        match kind {
+            "create_card" => {
+                let card_type = op
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("operation #{idx}: missing card type"))?;
+                if !CARD_TYPES.contains(&card_type) {
+                    return Err(format!("operation #{idx}: unsupported card type {card_type}"));
+                }
+                let mut resolved_op = op.clone();
+                if let Some(pid) = op.get("parent_id").and_then(Value::as_str) {
+                    resolved_op["parent_id"] = json!(resolve_id(pid, &ref_map));
+                }
+                let mut card = new_card(&doc, card_type, &resolved_op)?;
+                if let Some(fields) = op.get("fields").and_then(Value::as_object) {
+                    for (key, value) in fields {
+                        if key == "id" || key == "type" {
+                            continue;
+                        }
+                        card[key] = value.clone();
+                    }
+                }
+                let new_id = card
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(alias) = op.get("ref").and_then(Value::as_str) {
+                    ref_map.insert(alias.to_string(), new_id.clone());
+                }
+                let cards = doc
+                    .get_mut("cards")
+                    .and_then(Value::as_array_mut)
+                    .ok_or("board has no cards array")?;
+                cards.push(card);
+                created_ids.push(new_id);
+            }
+            "update_card" => {
+                let raw_id = op
+                    .get("card_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("operation #{idx}: missing card_id"))?;
+                let card_id = resolve_id(raw_id, &ref_map);
+                let fields = op
+                    .get("fields")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| format!("operation #{idx}: missing fields object"))?;
+                let card = find_card_mut(&mut doc, &card_id)
+                    .ok_or_else(|| format!("operation #{idx}: card not found: {card_id}"))?;
+                for (key, value) in fields {
+                    if key == "id" || key == "type" {
+                        continue;
+                    }
+                    card[key] = value.clone();
+                }
+                updated_ids.push(card_id);
+            }
+            "delete_card" => {
+                let raw_id = op
+                    .get("card_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("operation #{idx}: missing card_id"))?;
+                let card_id = resolve_id(raw_id, &ref_map);
+                delete_card_in_doc(&mut doc, &card_id)?;
+                deleted_ids.push(card_id);
+            }
+            "connect_cards" => {
+                let raw_from = op
+                    .get("from_card_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("operation #{idx}: missing from_card_id"))?;
+                let raw_to = op
+                    .get("to_card_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("operation #{idx}: missing to_card_id"))?;
+                let from = resolve_id(raw_from, &ref_map);
+                let to = resolve_id(raw_to, &ref_map);
+                if find_card(&doc, &from).is_none() || find_card(&doc, &to).is_none() {
+                    return Err(format!("operation #{idx}: both cards must exist"));
+                }
+                if !doc.get("connections").map(Value::is_array).unwrap_or(false) {
+                    doc["connections"] = json!([]);
+                }
+                if let Some(conns) = doc.get_mut("connections").and_then(Value::as_array_mut) {
+                    conns.push(json!({
+                        "id": format!("conn_{}", uuid::Uuid::new_v4().simple()),
+                        "from": from,
+                        "to": to,
+                    }));
+                    connections_added += 1;
+                }
+            }
+            other => return Err(format!("operation #{idx}: unsupported op '{other}'")),
+        }
+    }
+
+    save_doc(conn, &mut doc)?;
+    Ok(json!({
+        "boardId": board_id,
+        "applied": operations.len(),
+        "createdIds": created_ids,
+        "updatedIds": updated_ids,
+        "deletedIds": deleted_ids,
+        "connectionsAdded": connections_added,
+    }))
+}
+
+fn tool_arrange_cards(conn: &Connection, args: &Value) -> Result<Value, String> {
+    let board_id = required_str(args, "board_id")?;
+    let layout = required_str(args, "layout")?;
+    let gap = args.get("gap").and_then(Value::as_f64).unwrap_or(20.0).clamp(0.0, 200.0);
+    let mut doc = load_doc(conn, board_id)?;
+
+    let target_ids: Vec<String> = if let Some(arr) = args.get("card_ids").and_then(Value::as_array) {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect()
+    } else {
+        doc.get("cards")
+            .and_then(Value::as_array)
+            .map(|cards| {
+                cards
+                    .iter()
+                    .filter(|c| {
+                        let t = c.get("type").and_then(Value::as_str).unwrap_or("");
+                        let has_parent = c
+                            .get("parentId")
+                            .and_then(Value::as_str)
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false);
+                        t != "section" && !has_parent
+                    })
+                    .filter_map(|c| c.get("id").and_then(Value::as_str).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    if target_ids.is_empty() {
+        return Err("no cards to arrange".into());
+    }
+
+    // Read dimensions + initial bounding origin.
+    let mut metrics: Vec<(String, f64, f64, f64, f64)> = Vec::new();
+    for id in &target_ids {
+        let card = find_card(&doc, id).ok_or_else(|| format!("card not found: {id}"))?;
+        let x = card.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+        let y = card.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+        let w = card.get("w").and_then(Value::as_f64).unwrap_or(260.0).max(80.0);
+        let h = card.get("h").and_then(Value::as_f64).unwrap_or(180.0).max(44.0);
+        metrics.push((id.clone(), x, y, w, h));
+    }
+
+    let origin_x = args
+        .get("origin_x")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| metrics.iter().map(|m| m.1).fold(f64::INFINITY, f64::min));
+    let origin_y = args
+        .get("origin_y")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| metrics.iter().map(|m| m.2).fold(f64::INFINITY, f64::min));
+
+    let cols = args
+        .get("columns")
+        .and_then(Value::as_u64)
+        .unwrap_or(match metrics.len() {
+            1..=2 => metrics.len() as u64,
+            3..=6 => 3,
+            _ => 4,
+        })
+        .clamp(1, 12) as usize;
+
+    let mut placements: Vec<(String, f64, f64, f64, f64)> = Vec::with_capacity(metrics.len());
+    match layout {
+        "masonry" => {
+            let col_w = metrics
+                .iter()
+                .map(|m| m.3)
+                .fold(0.0f64, f64::max)
+                .max(160.0);
+            let mut col_y = vec![origin_y; cols];
+            for (id, _, _, w, h) in &metrics {
+                let (best_col, &y) = col_y
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| a.1.total_cmp(b.1))
+                    .unwrap_or((0, &origin_y));
+                let x = origin_x + (best_col as f64) * (col_w + gap);
+                placements.push((id.clone(), x.round(), y.round(), *w, *h));
+                col_y[best_col] = y + h + gap;
+            }
+        }
+        "grid" => {
+            let col_w = metrics
+                .iter()
+                .map(|m| m.3)
+                .fold(0.0f64, f64::max)
+                .max(160.0);
+            let mut row_y = origin_y;
+            for chunk in metrics.chunks(cols) {
+                let row_h = chunk.iter().map(|m| m.4).fold(0.0f64, f64::max);
+                for (col_idx, (id, _, _, w, h)) in chunk.iter().enumerate() {
+                    let x = origin_x + (col_idx as f64) * (col_w + gap);
+                    placements.push((id.clone(), x.round(), row_y.round(), *w, *h));
+                }
+                row_y += row_h + gap;
+            }
+        }
+        "row" => {
+            let mut cursor_x = origin_x;
+            for (id, _, _, w, h) in &metrics {
+                placements.push((id.clone(), cursor_x.round(), origin_y.round(), *w, *h));
+                cursor_x += w + gap;
+            }
+        }
+        "column" => {
+            let mut cursor_y = origin_y;
+            for (id, _, _, w, h) in &metrics {
+                placements.push((id.clone(), origin_x.round(), cursor_y.round(), *w, *h));
+                cursor_y += h + gap;
+            }
+        }
+        other => return Err(format!("unsupported layout: {other}")),
+    }
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (id, x, y, w, h) in &placements {
+        if let Some(card) = find_card_mut(&mut doc, id) {
+            card["x"] = json!(*x);
+            card["y"] = json!(*y);
+            card["parentId"] = Value::Null;
+        }
+        min_x = min_x.min(*x);
+        min_y = min_y.min(*y);
+        max_x = max_x.max(*x + *w);
+        max_y = max_y.max(*y + *h);
+    }
+
+    let mut section_id = None;
+    if let Some(wrap) = args.get("wrap_section").and_then(Value::as_object) {
+        let pad = 24.0;
+        let header = 48.0;
+        let title = wrap
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Section");
+        let color = wrap
+            .get("color")
+            .and_then(Value::as_str)
+            .unwrap_or("#DDEBF7");
+        let sec = json!({
+            "id": format!("section_{}", uuid::Uuid::new_v4().simple()),
+            "type": "section",
+            "x": (min_x - pad).round(),
+            "y": (min_y - header).round(),
+            "w": ((max_x - min_x) + pad * 2.0).max(260.0).round(),
+            "h": ((max_y - min_y) + header + pad).max(160.0).round(),
+            "z": 1.0,
+            "parentId": Value::Null,
+            "order": 0,
+            "title": title,
+            "sectionColor": color,
+        });
+        section_id = sec.get("id").and_then(Value::as_str).map(String::from);
+        if let Some(cards) = doc.get_mut("cards").and_then(Value::as_array_mut) {
+            cards.push(sec);
+        }
+    }
+
+    save_doc(conn, &mut doc)?;
+    Ok(json!({
+        "boardId": board_id,
+        "layout": layout,
+        "arranged": placements.len(),
+        "bounds": { "x": min_x, "y": min_y, "w": max_x - min_x, "h": max_y - min_y },
+        "sectionId": section_id,
+    }))
 }
 
 fn tool_add_comment(conn: &Connection, args: &Value) -> Result<Value, String> {
@@ -778,13 +1636,90 @@ fn tool_list_comments(conn: &Connection, args: &Value) -> Result<Value, String> 
 
 // ------------------------------------------------------------------ helpers
 
+fn free_spot_near(doc: &Value, near_card_id: Option<&str>, w: f64, h: f64) -> (f64, f64) {
+    let cards = doc
+        .get("cards")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let pad = 20.0;
+    let overlaps = |x: f64, y: f64| -> bool {
+        cards.iter().any(|card| {
+            if card.get("type").and_then(Value::as_str) == Some("section") {
+                return false;
+            }
+            let cx = card.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let cy = card.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let cw = card.get("w").and_then(Value::as_f64).unwrap_or(260.0);
+            let ch = card.get("h").and_then(Value::as_f64).unwrap_or(120.0);
+            x < cx + cw + pad && x + w + pad > cx && y < cy + ch + pad && y + h + pad > cy
+        })
+    };
+
+    let (base_x, base_y) = near_card_id
+        .and_then(|id| find_card(doc, id))
+        .map(|card| {
+            let cx = card.get("x").and_then(Value::as_f64).unwrap_or(120.0);
+            let cy = card.get("y").and_then(Value::as_f64).unwrap_or(120.0);
+            let cw = card.get("w").and_then(Value::as_f64).unwrap_or(260.0);
+            (cx + cw + 24.0, cy)
+        })
+        .unwrap_or_else(|| {
+            if cards.is_empty() {
+                (120.0, 120.0)
+            } else {
+                let max_x = cards
+                    .iter()
+                    .filter(|c| c.get("type").and_then(Value::as_str) != Some("section"))
+                    .map(|c| {
+                        c.get("x").and_then(Value::as_f64).unwrap_or(0.0)
+                            + c.get("w").and_then(Value::as_f64).unwrap_or(260.0)
+                    })
+                    .fold(120.0, f64::max);
+                let min_y = cards
+                    .iter()
+                    .filter(|c| c.get("type").and_then(Value::as_str) != Some("section"))
+                    .map(|c| c.get("y").and_then(Value::as_f64).unwrap_or(120.0))
+                    .fold(f64::INFINITY, f64::min);
+                (
+                    max_x + 28.0,
+                    if min_y.is_finite() { min_y } else { 120.0 },
+                )
+            }
+        });
+
+    if !overlaps(base_x, base_y) {
+        return (base_x, base_y);
+    }
+    let step_x = w + 24.0;
+    let step_y = h + 24.0;
+    for ring in 1..=8 {
+        let r = ring as f64;
+        for (dx, dy) in [
+            (r, 0.0),
+            (0.0, r),
+            (r, r),
+            (-r, 0.0),
+            (0.0, -r),
+            (-r, r),
+            (r, -r),
+        ] {
+            let cx = base_x + dx * step_x;
+            let cy = base_y + dy * step_y;
+            if !overlaps(cx, cy) {
+                return (cx, cy);
+            }
+        }
+    }
+    (base_x + 32.0, base_y + 32.0)
+}
+
 fn data_root() -> PathBuf {
     if let Ok(dir) = std::env::var("KHAOYU_BOARD_DB_DIR") {
         return PathBuf::from(dir);
     }
     // Match the platform app-data directory Tauri uses for the desktop app, so the MCP server opens
-    // the same database on every OS (the previous Windows-only APPDATA lookup fell back to
-    // ./com.dezuhan.khaoyuboard on Linux and macOS).
+    // the same database on every OS.
     if cfg!(target_os = "windows") {
         if let Ok(appdata) = std::env::var("APPDATA") {
             return PathBuf::from(appdata).join("com.dezuhan.khaoyuboard");
@@ -884,6 +1819,7 @@ fn card_size(card_type: &str) -> (f64, f64) {
         "file" => (260.0, 70.0),
         "board" => (260.0, 70.0),
         "column" => (280.0, 220.0),
+        "section" => (620.0, 420.0),
         _ => (260.0, 70.0),
     }
 }
@@ -906,6 +1842,7 @@ fn card_defaults(card_type: &str) -> Value {
         "file" => json!({ "name": "", "path": "" }),
         "board" => json!({ "boardId": "", "title": "Board" }),
         "column" => json!({ "title": "Column" }),
+        "section" => json!({ "title": "Section", "sectionColor": "#F8D7DA" }),
         _ => json!({}),
     }
 }
@@ -964,7 +1901,7 @@ fn new_card(doc: &Value, card_type: &str, args: &Value) -> Result<Value, String>
         "y": y,
         "w": w,
         "h": h,
-        "z": max_z + 1.0,
+        "z": if card_type == "section" { 1.0 } else { max_z + 1.0 },
         "parentId": parent,
         "order": order,
     });
@@ -982,10 +1919,30 @@ fn new_card(doc: &Value, card_type: &str, args: &Value) -> Result<Value, String>
                     && card_type != "document"
                     && card_type != "board"
                     && card_type != "column"
+                    && card_type != "section"
                 {
                     continue;
                 }
                 object.insert(key.into(), json!(value));
+            }
+        }
+        if let Some(sec_color) = args
+            .get("section_color")
+            .or_else(|| args.get("sectionColor"))
+            .and_then(Value::as_str)
+        {
+            object.insert("sectionColor".into(), json!(sec_color));
+        }
+        if let Some(tags) = args.get("tags").and_then(Value::as_array) {
+            let clean: Vec<Value> = tags
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| json!(s))
+                .collect();
+            if !clean.is_empty() {
+                object.insert("tags".into(), json!(clean));
             }
         }
         if let Some(target) = args.get("target_board_id").and_then(Value::as_str) {
@@ -1110,6 +2067,9 @@ fn card_summary(card: &Value) -> String {
             .trim()
             .to_string(),
         "column" => format!("column {}", text_of("title")).trim().to_string(),
+        "section" => format!("section {} {}", text_of("title"), text_of("sectionColor"))
+            .trim()
+            .to_string(),
         "file" => format!("file {}", text_of("name")).trim().to_string(),
         _ => format!("{} {}", card_type, text_of("title"))
             .trim()
@@ -1123,6 +2083,15 @@ fn card_texts(card: &Value) -> Vec<String> {
         if let Some(value) = card.get(key).and_then(Value::as_str) {
             if !value.is_empty() {
                 texts.push(value.to_string());
+            }
+        }
+    }
+    if let Some(tags) = card.get("tags").and_then(Value::as_array) {
+        for tag in tags {
+            if let Some(text) = tag.as_str() {
+                if !text.is_empty() {
+                    texts.push(text.to_string());
+                }
             }
         }
     }
