@@ -444,7 +444,7 @@ body.ky-scope {
   z-index: 2;
   width: 14px;
   height: 14px;
-  cursor: ew-resize;
+  cursor: nwse-resize;
   opacity: 0;
   background:
     linear-gradient(135deg, transparent 45%, var(--ky-muted) 45%, var(--ky-muted) 55%, transparent 55%) bottom right / 10px 10px no-repeat;
@@ -591,6 +591,7 @@ body.ky-scope {
 
 .mn-todo-items {
   flex: 1 1 auto;
+  min-height: 0;
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -1988,8 +1989,9 @@ html[data-ky-theme="dark"] .mn-card-section.is-neutral-section {
   overflow: auto;
 }
 
-/* Horizontal-only resize grip, drawn as the familiar bottom-right diagonal (like the reference
-   cards). Only the width changes on drag; the column keeps both axes. */
+/* Corner resize grip, drawn as the familiar bottom-right diagonal. Regular cards resize in both
+   dimensions (aspect-locked media scales proportionally); columns stay horizontal-only because
+   their height tracks their children. */
 .mn-resize {
   right: 0;
   bottom: 0;
@@ -1998,7 +2000,7 @@ html[data-ky-theme="dark"] .mn-card-section.is-neutral-section {
   height: 14px;
   margin: 0;
   border-radius: 0 0 6px 0;
-  cursor: ew-resize;
+  cursor: nwse-resize;
   opacity: 0;
   background:
     linear-gradient(135deg, transparent 45%, var(--ky-muted) 45%, var(--ky-muted) 55%, transparent 55%) bottom right / 9px 9px no-repeat;
@@ -2021,7 +2023,36 @@ html[data-ky-theme="dark"] .mn-card-section.is-neutral-section {
 }
 
 .mn-viewport.is-resizing {
-  cursor: ew-resize;
+  cursor: nwse-resize;
+}
+
+.mn-card.has-custom-height .mn-note-text,
+.mn-card.has-custom-height .mn-heading-text,
+.mn-card.has-custom-height .mn-doc-text {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.mn-card.has-custom-height .mn-link.has-header {
+  height: 100%;
+}
+
+.mn-card.has-custom-height .mn-link-header {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mn-card.has-custom-height .mn-link-header:not(.is-cropped) img {
+  height: 100%;
+  object-fit: cover;
+}
+
+.mn-card.has-custom-height .mn-link-row {
+  flex: none;
+}
+
+.mn-card.has-custom-height .mn-board-preview {
+  min-height: 0;
 }
 
 /* rich text preview inside document cards */
