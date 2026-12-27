@@ -8306,6 +8306,42 @@ html[data-read-only="true"] #app.is-read-only .mn-toolrail {
   object-fit: contain;
 }
 
+.mn-insp-collage {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px;
+  height: 156px;
+  background: var(--ky-palette-black-3, #0d0d0d);
+  overflow: hidden;
+}
+
+.mn-insp-collage.count-3 .mn-insp-collage-cell:first-child {
+  grid-row: span 2;
+}
+
+.mn-insp-collage-cell {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mn-insp-collage-cell img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mn-insp-board-vibe {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  font-size: 11px;
+}
+
 .mn-insp-hero-badge {
   position: absolute;
   top: 7px;

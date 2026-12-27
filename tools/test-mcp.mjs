@@ -279,18 +279,19 @@ try {
       { op: "create_card", ref: "sec", type: "section", title: "Color Mood", section_color: "#DDEBF7", x: 60, y: 400 },
       { op: "create_card", ref: "c1", type: "color", color: "#4AA3A3", x: 100, y: 460 },
       { op: "create_card", ref: "c2", type: "note", text: "Linked note", x: 400, y: 460 },
-      { op: "connect_cards", from_card_id: "c1", to_card_id: "c2" },
+      { op: "add_image_card", ref: "img2", source_type: "base64", source: tinyPngBase64, filename: "batch-ref.png", caption: "Batch img", tags: ["moody", "minimal"] },
+      { op: "connect_cards", from_card_id: "c1", to_card_id: "img2" },
     ],
   });
   check(
-    "batch_edit atomically creates section, cards and connections",
-    batch.applied === 4 && batch.createdIds?.length === 3 && batch.connectionsAdded === 1,
+    "batch_edit atomically imports images and creates section, cards and connections",
+    batch.applied === 5 && batch.createdIds?.length === 4 && batch.connectionsAdded === 1,
     JSON.stringify(batch)
   );
 
   const arranged = await tool("arrange_cards", {
     board_id: board.board_id,
-    card_ids: [addedImg.card.id, batch.createdIds[1], batch.createdIds[2]],
+    card_ids: [addedImg.card.id, batch.createdIds[1], batch.createdIds[2], batch.createdIds[3]],
     layout: "masonry",
     columns: 2,
     gap: 20,
@@ -300,7 +301,7 @@ try {
   });
   check(
     "arrange_cards lays out cards in masonry and wraps a section",
-    arranged.arranged === 3 && typeof arranged.sectionId === "string" && arranged.sectionId.startsWith("section_"),
+    arranged.arranged === 4 && typeof arranged.sectionId === "string" && arranged.sectionId.startsWith("section_"),
     JSON.stringify(arranged)
   );
 
@@ -341,16 +342,27 @@ try {
     JSON.stringify(nestedLinked)
   );
 
-  const localRefs = await toolRaw("search_references", {
+  const fewImagesRefs = await toolRaw("search_references", {
     source: "local",
     similar_to_board_id: board.board_id,
-    similar_to_card_id: addedImg.card.id,
+    similar_to_card_ids: [addedImg.card.id, batch.createdIds[3]],
     include_contact_sheet: true,
   });
   check(
-    "search_references runs offline local mode without error",
-    Array.isArray(localRefs.data?.items),
-    JSON.stringify({ count: localRefs.data?.count, sources: localRefs.data?.sourcesUsed })
+    "search_references blends few-images vibe seed",
+    Array.isArray(fewImagesRefs.data?.items) && fewImagesRefs.data?.seedCount === 2,
+    JSON.stringify({ seedCount: fewImagesRefs.data?.seedCount, query: fewImagesRefs.data?.effectiveQuery })
+  );
+
+  const wholeBoardRefs = await toolRaw("search_references", {
+    source: "local",
+    similar_to_board_id: board.board_id,
+    include_contact_sheet: false,
+  });
+  check(
+    "search_references blends whole-board vibe seed without card IDs",
+    Array.isArray(wholeBoardRefs.data?.items) && wholeBoardRefs.data?.seedCount >= 2,
+    JSON.stringify({ seedCount: wholeBoardRefs.data?.seedCount, query: wholeBoardRefs.data?.effectiveQuery })
   );
 
   await tool("delete_board", { board_id: board.board_id });

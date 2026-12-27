@@ -200,7 +200,7 @@ fn dispatch(
         "create_card" => tool_create_card(conn, args).map(ToolResponse::Json),
         "update_card" => tool_update_card(conn, args).map(ToolResponse::Json),
         "delete_card" => tool_delete_card(conn, args).map(ToolResponse::Json),
-        "batch_edit" => tool_batch_edit(conn, args).map(ToolResponse::Json),
+        "batch_edit" => tool_batch_edit(conn, assets_dir, args).map(ToolResponse::Json),
         "arrange_cards" => tool_arrange_cards(conn, args).map(ToolResponse::Json),
         "add_comment" => tool_add_comment(conn, args).map(ToolResponse::Json),
         "connect_cards" => tool_connect_cards(conn, args).map(ToolResponse::Json),
@@ -312,7 +312,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "search_references",
-            "description": "Discover visual inspiration references across local reference folders/boards (pixel visual similarity), Are.na v3 curated channels and block-connection graphs ('More like this'), Cleveland Museum of Art CC0 collection, and Openverse. Returns a numbered #1..#N contact sheet image so you can visually pick matching references and add them via add_image_card.",
+            "description": "Discover visual inspiration references across local reference folders/boards (pixel visual similarity), Are.na v3 curated channels and block-connection graphs ('More like this'), Cleveland Museum of Art CC0 collection, and Openverse. Supports single-image (similar_to_board_id + similar_to_card_id), few-images blended vibe (similar_to_board_id + similar_to_card_ids), whole-board blended vibe (similar_to_board_id alone), Are.na block graph (arena_block_id), or free-text query. Returns a numbered #1..#N contact sheet image so you can visually pick matching references and add them via add_image_card or batch_edit.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -320,6 +320,7 @@ fn tool_definitions() -> Vec<Value> {
                     "source": { "type": "string", "enum": ["all", "similar", "local", "arena", "museum", "openverse"] },
                     "similar_to_board_id": { "type": "string" },
                     "similar_to_card_id": { "type": "string" },
+                    "similar_to_card_ids": { "type": "array", "items": { "type": "string" } },
                     "arena_block_id": { "type": "integer" },
                     "arena_channel_slug": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 24 },
@@ -427,7 +428,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "batch_edit",
-            "description": "Atomically apply multiple create_card, update_card, delete_card and connect_cards operations on one board in a single SQLite transaction. Optional 'ref' on create_card lets later connect_cards/update_card ops refer to the newly created card.",
+            "description": "Atomically apply multiple create_card, add_image_card, update_card, delete_card and connect_cards operations on one board in a single SQLite transaction. Optional 'ref' on create_card or add_image_card lets later connect_cards/update_card ops refer to the newly created card.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -743,16 +744,15 @@ fn tool_get_card_image(
     Ok(ToolResponse::WithImage { image, data })
 }
 
-fn tool_add_image_card(
+fn build_image_card_value(
     conn: &Connection,
     assets_dir: &Path,
+    doc: &Value,
     args: &Value,
-) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+) -> Result<(Value, references::ImportedImage), String> {
     let source_type = required_str(args, "source_type")?;
     let source = required_str(args, "source")?;
     let filename = optional_str(args, "filename");
-    let mut doc = load_doc(conn, board_id)?;
 
     let imported = references::import_image_to_assets(
         conn,
@@ -778,9 +778,9 @@ fn tool_add_image_card(
             args.get("y").and_then(Value::as_f64).unwrap_or(120.0),
         )
     } else if let Some(near_id) = args.get("near_card_id").and_then(Value::as_str) {
-        free_spot_near(&doc, Some(near_id), width, height)
+        free_spot_near(doc, Some(near_id), width, height)
     } else {
-        free_spot_near(&doc, None, width, height)
+        free_spot_near(doc, None, width, height)
     };
 
     let parent = optional_str(args, "parent_id");
@@ -850,7 +850,17 @@ fn tool_add_image_card(
             }
         }
     }
+    Ok((card, imported))
+}
 
+fn tool_add_image_card(
+    conn: &Connection,
+    assets_dir: &Path,
+    args: &Value,
+) -> Result<Value, String> {
+    let board_id = required_str(args, "board_id")?;
+    let mut doc = load_doc(conn, board_id)?;
+    let (card, imported) = build_image_card_value(conn, assets_dir, &doc, args)?;
     let cards = doc
         .get_mut("cards")
         .and_then(Value::as_array_mut)
@@ -886,11 +896,23 @@ fn tool_search_references(
         .and_then(Value::as_bool)
         .unwrap_or(true);
 
+    let seed_card_ids: Vec<String> = args
+        .get("similar_to_card_ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+
     let req = references::ReferenceQuery {
         query: optional_str(args, "query"),
         source: optional_str(args, "source"),
         seed_board_id: optional_str(args, "similar_to_board_id"),
         seed_card_id: optional_str(args, "similar_to_card_id"),
+        seed_card_ids,
         arena_block_id: args.get("arena_block_id").and_then(Value::as_u64),
         arena_channel_slug: optional_str(args, "arena_channel_slug"),
         limit: Some(limit),
@@ -929,6 +951,7 @@ fn tool_search_references(
         "effectiveQuery": result.effective_query,
         "sourcesUsed": result.sources_used,
         "warnings": result.warnings,
+        "seedCount": result.seed_count,
         "seedPalette": result.seed_analysis.as_ref().map(|a| &a.palette),
         "seedMoodTags": result.seed_analysis.as_ref().map(|a| &a.mood_tags),
         "count": numbered.len(),
@@ -1163,7 +1186,7 @@ fn tool_delete_card(conn: &Connection, args: &Value) -> Result<Value, String> {
     Ok(json!({ "board_id": board_id, "card_id": card_id, "deleted": true }))
 }
 
-fn tool_batch_edit(conn: &Connection, args: &Value) -> Result<Value, String> {
+fn tool_batch_edit(conn: &Connection, assets_dir: &Path, args: &Value) -> Result<Value, String> {
     let board_id = required_str(args, "board_id")?;
     let operations = args
         .get("operations")
@@ -1193,6 +1216,32 @@ fn tool_batch_edit(conn: &Connection, args: &Value) -> Result<Value, String> {
             .and_then(Value::as_str)
             .ok_or_else(|| format!("operation #{idx} missing 'op'"))?;
         match kind {
+            "add_image_card" => {
+                let mut resolved_op = op.clone();
+                if let Some(pid) = op.get("parent_id").and_then(Value::as_str) {
+                    resolved_op["parent_id"] = json!(resolve_id(pid, &ref_map));
+                }
+                if let Some(near) = op.get("near_card_id").and_then(Value::as_str) {
+                    resolved_op["near_card_id"] = json!(resolve_id(near, &ref_map));
+                }
+                let (card, _imported) =
+                    build_image_card_value(conn, assets_dir, &doc, &resolved_op)
+                        .map_err(|e| format!("operation #{idx}: {e}"))?;
+                let new_id = card
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(alias) = op.get("ref").and_then(Value::as_str) {
+                    ref_map.insert(alias.to_string(), new_id.clone());
+                }
+                let cards = doc
+                    .get_mut("cards")
+                    .and_then(Value::as_array_mut)
+                    .ok_or("board has no cards array")?;
+                cards.push(card);
+                created_ids.push(new_id);
+            }
             "create_card" => {
                 let card_type = op
                     .get("type")

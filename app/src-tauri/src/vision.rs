@@ -336,6 +336,123 @@ pub fn visual_similarity(a: &[f32], b: &[f32]) -> f32 {
     (0.62 * color_sim + 0.38 * spatial_sim).clamp(0.0, 1.0)
 }
 
+/// Blend multiple image analyses into one collective visual DNA (for few-image or whole-board
+/// vibe discovery). Averages visual signatures, computes saturation-weighted circular mean hue,
+/// merges distinct palette colors round-robin across inputs and keeps consensus mood tags.
+pub fn blend_analyses(list: &[ImageAnalysis]) -> Option<ImageAnalysis> {
+    if list.is_empty() {
+        return None;
+    }
+    if list.len() == 1 {
+        return Some(list[0].clone());
+    }
+    let n = list.len() as f32;
+    let mut sig = vec![0.0f32; SIGNATURE_LEN];
+    let mut sin_h = 0.0f32;
+    let mut cos_h = 0.0f32;
+    let mut s_sum = 0.0f32;
+    let mut l_sum = 0.0f32;
+    let mut avg_luma = 0.0f32;
+    let mut avg_sat = 0.0f32;
+    let mut contrast = 0.0f32;
+    let mut aspect_sum = 0.0f64;
+
+    for item in list {
+        if item.signature.len() >= SIGNATURE_LEN {
+            for (slot, val) in sig.iter_mut().zip(item.signature.iter()) {
+                *slot += *val;
+            }
+        }
+        let rad = (item.dominant_hsl[0] as f32).to_radians();
+        let weight = 0.2 + (item.dominant_hsl[1] as f32 / 100.0);
+        sin_h += rad.sin() * weight;
+        cos_h += rad.cos() * weight;
+        s_sum += item.dominant_hsl[1] as f32;
+        l_sum += item.dominant_hsl[2] as f32;
+        avg_luma += item.avg_luma;
+        avg_sat += item.avg_sat;
+        contrast += item.contrast;
+        aspect_sum += item.aspect;
+    }
+    for v in &mut sig {
+        *v /= n;
+    }
+    let hue_norm = sig[0..12].iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-5);
+    for v in &mut sig[0..12] {
+        *v /= hue_norm;
+    }
+
+    let mut mean_h = sin_h.atan2(cos_h).to_degrees();
+    if mean_h < 0.0 {
+        mean_h += 360.0;
+    }
+    let dominant_hsl = [
+        (mean_h.round() as u16) % 360,
+        (s_sum / n).round().clamp(0.0, 100.0) as u16,
+        (l_sum / n).round().clamp(0.0, 100.0) as u16,
+    ];
+
+    // Pick up to 5 perceptually distinct colors round-robin so every selected image contributes.
+    let mut palette: Vec<String> = Vec::new();
+    let mut palette_rgb: Vec<(u8, u8, u8)> = Vec::new();
+    let max_p = list.iter().map(|a| a.palette.len()).max().unwrap_or(0);
+    for slot in 0..max_p {
+        for item in list {
+            if palette.len() >= 5 {
+                break;
+            }
+            if let Some(hex) = item.palette.get(slot) {
+                if let Some(rgba) = parse_hex_rgba(hex) {
+                    let (r, g, b) = (rgba.0[0], rgba.0[1], rgba.0[2]);
+                    let distinct = palette_rgb.iter().all(|&(cr, cg, cb)| {
+                        let dr = r as f32 - cr as f32;
+                        let dg = g as f32 - cg as f32;
+                        let db = b as f32 - cb as f32;
+                        (dr * dr + dg * dg + db * db).sqrt() >= 36.0
+                    });
+                    if distinct {
+                        palette.push(hex.clone());
+                        palette_rgb.push((r, g, b));
+                    }
+                }
+            }
+        }
+    }
+    if palette.is_empty() {
+        palette = list[0].palette.clone();
+    }
+
+    let mut tag_counts: HashMap<String, usize> = HashMap::new();
+    for item in list {
+        for tag in &item.mood_tags {
+            if matches!(tag.as_str(), "landscape" | "portrait" | "square") {
+                continue;
+            }
+            *tag_counts.entry(tag.clone()).or_insert(0) += 1;
+        }
+    }
+    let threshold = list.len().div_ceil(2);
+    let mut mood_pairs: Vec<(String, usize)> = tag_counts
+        .into_iter()
+        .filter(|(_, count)| *count >= threshold)
+        .collect();
+    mood_pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mood_tags: Vec<String> = mood_pairs.into_iter().take(5).map(|(t, _)| t).collect();
+
+    Some(ImageAnalysis {
+        width: (list.iter().map(|a| a.width as f32).sum::<f32>() / n).round() as u32,
+        height: (list.iter().map(|a| a.height as f32).sum::<f32>() / n).round() as u32,
+        aspect: ((aspect_sum / list.len() as f64) * 1000.0).round() / 1000.0,
+        palette,
+        dominant_hsl,
+        avg_luma: ((avg_luma / n) * 1000.0).round() / 1000.0,
+        avg_sat: ((avg_sat / n) * 1000.0).round() / 1000.0,
+        contrast: ((contrast / n) * 1000.0).round() / 1000.0,
+        mood_tags,
+        signature: sig,
+    })
+}
+
 fn cosine_sim(a: &[f32], b: &[f32]) -> f32 {
     let mut dot = 0.0f32;
     let mut na = 0.0f32;
@@ -1115,6 +1232,12 @@ mod tests {
             visual_similarity(&a.signature, &b.signature)
                 > visual_similarity(&a.signature, &c.signature) + 0.25
         );
+
+        // Blending two dark cool images preserves their dark mood and stays close to both.
+        let blended = blend_analyses(&[a.clone(), b.clone()]).expect("blended analysis");
+        assert!(blended.mood_tags.contains(&"dark".to_string()));
+        assert!(visual_similarity(&blended.signature, &a.signature) > 0.90);
+        assert!(visual_similarity(&blended.signature, &c.signature) < 0.70);
     }
 
     #[test]

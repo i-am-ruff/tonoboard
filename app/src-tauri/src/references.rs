@@ -55,6 +55,8 @@ pub struct ReferenceQuery {
     pub seed_path: Option<String>,
     pub seed_board_id: Option<String>,
     pub seed_card_id: Option<String>,
+    #[serde(default)]
+    pub seed_card_ids: Vec<String>,
     pub arena_block_id: Option<u64>,
     pub arena_channel_slug: Option<String>,
     pub dominant_hsl: Option<[u16; 3]>,
@@ -69,6 +71,7 @@ pub struct ReferenceQuery {
 pub struct ReferenceSearchResult {
     pub items: Vec<ReferenceItem>,
     pub seed_analysis: Option<ImageAnalysis>,
+    pub seed_count: usize,
     pub effective_query: String,
     pub sources_used: Vec<String>,
     pub warnings: Vec<String>,
@@ -485,64 +488,111 @@ pub fn search_references(
         .trim()
         .to_ascii_lowercase();
 
-    // Resolve seed card metadata when a board card is selected.
-    let mut seed_path = req.seed_path.clone();
+    // Resolve single-card, few-image, or whole-board visual seeds.
+    let mut seed_paths: Vec<String> = req.seed_path.iter().cloned().collect();
     let mut seed_tags = req.tags.clone();
-    let mut seed_caption = String::new();
-    let mut arena_block_id = req.arena_block_id;
+    let mut seed_captions: Vec<String> = Vec::new();
+    let mut arena_block_ids: Vec<u64> = req.arena_block_id.into_iter().collect();
     let mut arena_channel_slug = req.arena_channel_slug.clone();
     let mut seed_aspect = req.aspect;
 
-    if let (Some(board_id), Some(card_id)) = (req.seed_board_id.as_deref(), req.seed_card_id.as_deref()) {
+    if let Some(board_id) = req.seed_board_id.as_deref() {
         if let Ok(Some(raw)) = read_doc(conn, board_id) {
             if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
-                if let Some(card) = doc
-                    .get("cards")
-                    .and_then(Value::as_array)
-                    .and_then(|cards| {
-                        cards
+                if let Some(cards) = doc.get("cards").and_then(Value::as_array) {
+                    let mut wanted_ids: Vec<&str> = Vec::new();
+                    if let Some(single) = req.seed_card_id.as_deref() {
+                        wanted_ids.push(single);
+                    }
+                    for id in &req.seed_card_ids {
+                        if !wanted_ids.contains(&id.as_str()) {
+                            wanted_ids.push(id.as_str());
+                        }
+                    }
+
+                    let chosen_cards: Vec<&Value> = if !wanted_ids.is_empty() {
+                        wanted_ids
+                            .into_iter()
+                            .take(12)
+                            .filter_map(|id| {
+                                cards
+                                    .iter()
+                                    .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+                            })
+                            .collect()
+                    } else {
+                        // Whole-board vibe mode: sample up to 8 visual cards evenly across the board.
+                        let visual: Vec<&Value> = cards
                             .iter()
-                            .find(|c| c.get("id").and_then(Value::as_str) == Some(card_id))
-                    })
-                {
-                    if seed_path.is_none() {
-                        seed_path = card
+                            .filter(|c| {
+                                let src = c
+                                    .get("src")
+                                    .or_else(|| c.get("headerImage"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                !src.is_empty()
+                            })
+                            .collect();
+                        if visual.len() <= 8 {
+                            visual
+                        } else {
+                            let step = visual.len() as f64 / 8.0;
+                            (0..8)
+                                .map(|i| visual[((i as f64) * step).floor() as usize])
+                                .collect()
+                        }
+                    };
+
+                    let mut tag_freq: HashMap<String, usize> = HashMap::new();
+                    for card in &chosen_cards {
+                        if let Some(src) = card
                             .get("src")
                             .or_else(|| card.get("headerImage"))
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty() && !s.starts_with("http"))
-                            .map(String::from);
-                    }
-                    if seed_caption.is_empty() {
-                        seed_caption = card
+                        {
+                            if !seed_paths.iter().any(|p| p == src) {
+                                seed_paths.push(src.to_string());
+                            }
+                        }
+                        if let Some(cap) = card
                             .get("caption")
                             .or_else(|| card.get("title"))
                             .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                    }
-                    if seed_tags.is_empty() {
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            if !seed_captions.iter().any(|c| c.eq_ignore_ascii_case(cap)) {
+                                seed_captions.push(cap.to_string());
+                            }
+                        }
                         if let Some(arr) = card.get("tags").and_then(Value::as_array) {
-                            seed_tags = arr
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                                .collect();
+                            for tag in arr.iter().filter_map(Value::as_str).map(str::trim) {
+                                if !tag.is_empty() {
+                                    *tag_freq.entry(tag.to_string()).or_insert(0) += 1;
+                                }
+                            }
+                        }
+                        if let Some(bid) = card.get("arenaBlockId").and_then(Value::as_u64) {
+                            if !arena_block_ids.contains(&bid) {
+                                arena_block_ids.push(bid);
+                            }
+                        }
+                        if arena_channel_slug.is_none() {
+                            arena_channel_slug = card
+                                .get("arenaChannelSlug")
+                                .and_then(Value::as_str)
+                                .map(String::from);
+                        }
+                        if seed_aspect.is_none() && chosen_cards.len() == 1 {
+                            seed_aspect = card.get("aspect").and_then(Value::as_f64);
                         }
                     }
-                    if arena_block_id.is_none() {
-                        arena_block_id = card.get("arenaBlockId").and_then(Value::as_u64);
-                    }
-                    if arena_channel_slug.is_none() {
-                        arena_channel_slug = card
-                            .get("arenaChannelSlug")
-                            .and_then(Value::as_str)
-                            .map(String::from);
-                    }
-                    if seed_aspect.is_none() {
-                        seed_aspect = card.get("aspect").and_then(Value::as_f64);
+
+                    if seed_tags.is_empty() && !tag_freq.is_empty() {
+                        let mut ranked_tags: Vec<(String, usize)> = tag_freq.into_iter().collect();
+                        ranked_tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                        seed_tags = ranked_tags.into_iter().take(6).map(|(t, _)| t).collect();
                     }
                 }
             }
@@ -557,27 +607,34 @@ pub fn search_references(
         }
     }
 
-    // Analyze seed image (cached in SQLite) to extract visual DNA, palette and dominant HSL.
+    // Analyze all seed images (cached in SQLite) and blend them when 2+ images are seeded.
     let ref_folders = list_reference_folders(conn).unwrap_or_default();
-    let seed_analysis = seed_path.as_deref().and_then(|path_str| {
-        if path_str.starts_with("data:") {
-            let roots: Vec<&Path> = Vec::new();
-            return vision::load_image_source(path_str, &roots)
-                .ok()
-                .map(|img| vision::analyze_dynamic_image(&img));
-        }
-        let path = Path::new(path_str);
-        if !path_inside_allowed(path, assets_dir, &ref_folders) {
-            return None;
-        }
-        analyze_cached(conn, path).ok()
-    });
-    if seed_aspect.is_none() {
+    let analyses: Vec<ImageAnalysis> = seed_paths
+        .iter()
+        .take(12)
+        .filter_map(|path_str| {
+            if path_str.starts_with("data:") {
+                let roots: Vec<&Path> = Vec::new();
+                return vision::load_image_source(path_str, &roots)
+                    .ok()
+                    .map(|img| vision::analyze_dynamic_image(&img));
+            }
+            let path = Path::new(path_str);
+            if !path_inside_allowed(path, assets_dir, &ref_folders) {
+                return None;
+            }
+            analyze_cached(conn, path).ok()
+        })
+        .collect();
+    let seed_count = analyses.len();
+    let seed_analysis = vision::blend_analyses(&analyses);
+    if seed_aspect.is_none() && seed_count == 1 {
         seed_aspect = seed_analysis.as_ref().map(|a| a.aspect);
     }
     let dominant_hsl = req
         .dominant_hsl
         .or_else(|| seed_analysis.as_ref().map(|a| a.dominant_hsl));
+    let seed_caption = seed_captions.first().cloned().unwrap_or_default();
 
     // Build an effective search query from explicit input, tags/caption, or derived pixel mood.
     let effective_query = if !raw_query.is_empty() && parse_arena_channel_slug(&raw_query).is_none()
@@ -590,7 +647,7 @@ pub fn search_references(
                 parts.push(tag.trim().to_string());
             }
         }
-        if !seed_caption.is_empty() {
+        if !seed_caption.is_empty() && parts.len() < 3 {
             parts.push(seed_caption.clone());
         }
         if parts.is_empty() {
@@ -620,7 +677,7 @@ pub fn search_references(
             assets_dir,
             &ref_folders,
             req.seed_board_id.as_deref(),
-            seed_path.as_deref(),
+            &seed_paths,
             seed_analysis.as_ref(),
             &effective_query,
             local_limit,
@@ -640,15 +697,15 @@ pub fn search_references(
         let client = build_http_client(10)?;
         let arena_token = get_arena_token(conn);
 
-        // 2. Are.na v3 (human-curated moodboard graph + channels).
+        // 2. Are.na v3 (human-curated moodboard graph + channels, supporting multi-block overlap!).
         if want("arena")
-            && (arena_block_id.is_some()
+            && (!arena_block_ids.is_empty()
                 || arena_channel_slug.is_some()
                 || !effective_query.is_empty())
         {
             let arena_limit = if source == "arena" {
                 limit
-            } else if arena_block_id.is_some() {
+            } else if !arena_block_ids.is_empty() {
                 (limit * 2 / 3).max(8)
             } else {
                 (limit / 2).max(6)
@@ -657,7 +714,7 @@ pub fn search_references(
                 &client,
                 arena_token.as_deref(),
                 &effective_query,
-                arena_block_id,
+                &arena_block_ids,
                 arena_channel_slug.as_deref(),
                 arena_limit,
             ) {
@@ -742,6 +799,7 @@ pub fn search_references(
     Ok(ReferenceSearchResult {
         items,
         seed_analysis,
+        seed_count,
         effective_query,
         sources_used,
         warnings,
@@ -788,16 +846,17 @@ fn search_local_library(
     assets_dir: &Path,
     ref_folders: &[String],
     exclude_board_id: Option<&str>,
-    seed_path: Option<&str>,
+    seed_paths: &[String],
     seed_analysis: Option<&ImageAnalysis>,
     query: &str,
     limit: usize,
 ) -> Result<Vec<ReferenceItem>, String> {
-    let seed_canonical = seed_path.and_then(|p| fs::canonicalize(p).ok());
     let mut candidates: Vec<(PathBuf, String, Vec<String>)> = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
-    if let Some(ref sc) = seed_canonical {
-        seen_paths.insert(sc.clone());
+    for p in seed_paths {
+        if let Ok(sc) = fs::canonicalize(p) {
+            seen_paths.insert(sc);
+        }
     }
 
     // 1. Scan configured local reference folders.
@@ -1175,72 +1234,81 @@ fn search_arena_v3(
     client: &Client,
     token: Option<&str>,
     query: &str,
-    arena_block_id: Option<u64>,
+    arena_block_ids: &[u64],
     arena_channel_slug: Option<&str>,
     limit: usize,
 ) -> Result<Vec<ReferenceItem>, String> {
     // Mode 1: Pinterest-style "More like this" collaborative graph via v3 /blocks/{id}/connections.
-    if let Some(block_id) = arena_block_id {
-        let conn_url = format!("https://api.are.na/v3/blocks/{block_id}/connections?per=8");
-        if let Ok(body) = arena_get_json(client, &conn_url, token) {
-            let mut channels: Vec<(String, String)> = body
-                .get("data")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter(|c| c.get("type").and_then(Value::as_str) == Some("Channel"))
-                        .filter_map(|c| {
-                            let slug = c.get("slug").and_then(Value::as_str)?.to_string();
+    // When multiple Are.na blocks are seeded, co-occurrence across all their connected channels
+    // naturally surfaces references that sit at the intersection of those selected images!
+    if !arena_block_ids.is_empty() {
+        let seed_set: HashSet<u64> = arena_block_ids.iter().copied().collect();
+        let mut channel_freq: HashMap<String, (usize, String)> = HashMap::new();
+        for &block_id in arena_block_ids.iter().take(3) {
+            let conn_url = format!("https://api.are.na/v3/blocks/{block_id}/connections?per=8");
+            if let Ok(body) = arena_get_json(client, &conn_url, token) {
+                if let Some(arr) = body.get("data").and_then(Value::as_array) {
+                    for c in arr {
+                        if c.get("type").and_then(Value::as_str) != Some("Channel") {
+                            continue;
+                        }
+                        if let Some(slug) = c.get("slug").and_then(Value::as_str) {
                             let title = c
                                 .get("title")
                                 .and_then(Value::as_str)
-                                .unwrap_or(&slug)
+                                .unwrap_or(slug)
                                 .to_string();
-                            Some((slug, title))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            // Prefer neighboring channels other than the one we just came from so exploration expands.
-            if channels.len() > 1 {
-                if let Some(current_slug) = arena_channel_slug {
-                    channels.sort_by_key(|(slug, _)| if slug == current_slug { 1 } else { 0 });
-                }
-            }
-
-            let mut counts: HashMap<u64, (usize, ReferenceItem)> = HashMap::new();
-            for (slug, title) in channels.into_iter().take(4) {
-                if let Ok(blocks) =
-                    fetch_arena_v3_channel_images(client, token, &slug, Some(&title), 14)
-                {
-                    for item in blocks {
-                        let Some(id) = item.arena_block_id else {
-                            continue;
-                        };
-                        if id == block_id {
-                            continue;
+                            channel_freq
+                                .entry(slug.to_string())
+                                .and_modify(|(count, _)| *count += 1)
+                                .or_insert((1, title));
                         }
-                        counts
-                            .entry(id)
-                            .and_modify(|(count, _)| *count += 1)
-                            .or_insert((1, item));
                     }
                 }
             }
-            if !counts.is_empty() {
-                let mut ranked: Vec<(usize, ReferenceItem)> = counts.into_values().collect();
-                let max_co = ranked.iter().map(|(c, _)| *c).max().unwrap_or(1).max(1) as f32;
-                ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
-                return Ok(ranked
-                    .into_iter()
-                    .take(limit)
-                    .map(|(co, mut item)| {
-                        item.similarity = Some(((0.68 + 0.30 * (co as f32 / max_co)) * 100.0).round() / 100.0);
-                        item
-                    })
-                    .collect());
+        }
+        let mut channels: Vec<(String, usize, String)> = channel_freq
+            .into_iter()
+            .map(|(slug, (count, title))| (slug, count, title))
+            .collect();
+        channels.sort_by(|a, b| {
+            let a_same = arena_channel_slug == Some(a.0.as_str());
+            let b_same = arena_channel_slug == Some(b.0.as_str());
+            b.1.cmp(&a.1).then_with(|| a_same.cmp(&b_same))
+        });
+
+        let mut counts: HashMap<u64, (usize, ReferenceItem)> = HashMap::new();
+        for (slug, ch_weight, title) in channels.into_iter().take(5) {
+            if let Ok(blocks) =
+                fetch_arena_v3_channel_images(client, token, &slug, Some(&title), 14)
+            {
+                for item in blocks {
+                    let Some(id) = item.arena_block_id else {
+                        continue;
+                    };
+                    if seed_set.contains(&id) {
+                        continue;
+                    }
+                    counts
+                        .entry(id)
+                        .and_modify(|(count, _)| *count += ch_weight)
+                        .or_insert((ch_weight, item));
+                }
             }
+        }
+        if !counts.is_empty() {
+            let mut ranked: Vec<(usize, ReferenceItem)> = counts.into_values().collect();
+            let max_co = ranked.iter().map(|(c, _)| *c).max().unwrap_or(1).max(1) as f32;
+            ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+            return Ok(ranked
+                .into_iter()
+                .take(limit)
+                .map(|(co, mut item)| {
+                    item.similarity =
+                        Some(((0.68 + 0.30 * (co as f32 / max_co)) * 100.0).round() / 100.0);
+                    item
+                })
+                .collect());
         }
     }
 

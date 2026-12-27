@@ -43,7 +43,8 @@ let loading = false;
 let searchToken = 0;
 let analysisToken = 0;
 let lastBoardId = null;
-let lastSeedCardId = null;
+let lastSeedSignature = "";
+let wholeBoardVibe = false;
 let seedAnalysis = null;
 let feedItems = [];
 let feedEffectiveQuery = "";
@@ -83,14 +84,23 @@ function escapeHtml(value) {
     .replace(/"/g, "&quot;");
 }
 
+function selectedVisualCards() {
+  if (!state.board) return [];
+  return selectedCards().filter(
+    (card) => (card.type === "image" && card.src) || (card.type === "link" && card.headerImage)
+  );
+}
+
 function selectedVisualCard() {
-  if (!state.board) return null;
-  const cards = selectedCards();
-  if (cards.length !== 1) return null;
-  const card = cards[0];
-  if (card.type === "image" && card.src) return card;
-  if (card.type === "link" && card.headerImage) return card;
-  return null;
+  const cards = selectedVisualCards();
+  return cards.length === 1 ? cards[0] : null;
+}
+
+function boardHasVisualCards() {
+  if (!state.board) return false;
+  return (state.board.cards || []).some(
+    (card) => (card.type === "image" && card.src) || (card.type === "link" && card.headerImage)
+  );
 }
 
 function cardImageSrc(card) {
@@ -175,7 +185,8 @@ export function initInspiration({ panel, button } = {}) {
     if (kind === "board") {
       if (state.board?.id !== lastBoardId) {
         lastBoardId = state.board?.id || null;
-        lastSeedCardId = null;
+        lastSeedSignature = "";
+        wholeBoardVibe = false;
         pivotStack = [];
         seedAnalysis = null;
       }
@@ -203,16 +214,18 @@ async function refreshSettingsData() {
 }
 
 function onSelectionChanged() {
-  const card = selectedVisualCard();
-  if (card) {
-    const changed = card.id !== lastSeedCardId;
+  const cards = selectedVisualCards();
+  if (cards.length) {
+    const signature = cards.map((card) => card.id).sort().join(",");
+    const changed = signature !== lastSeedSignature;
     if (autoOpen && !userDismissed && !open) {
       open = true;
       panelEl.hidden = false;
       syncButtonState();
     }
     if (open && changed) {
-      lastSeedCardId = card.id;
+      lastSeedSignature = signature;
+      wholeBoardVibe = false;
       pivotStack = [];
       customQuery = "";
       seedAnalysis = null;
@@ -220,8 +233,8 @@ function onSelectionChanged() {
       renderPanel();
     }
   } else if (open) {
-    lastSeedCardId = null;
-    if (!pivotStack.length) {
+    lastSeedSignature = "";
+    if (!pivotStack.length && !wholeBoardVibe) {
       seedAnalysis = null;
       renderPanel();
     }
@@ -248,11 +261,12 @@ async function analyzeSelectedCard(card) {
 
 async function refreshForCurrentContext({ force = false } = {}) {
   const pivot = currentPivot();
-  const card = selectedVisualCard();
-  if (!pivot && card && !seedAnalysis) {
-    void analyzeSelectedCard(card);
+  const cards = selectedVisualCards();
+  const single = cards.length === 1 ? cards[0] : null;
+  if (!pivot && single && !seedAnalysis) {
+    void analyzeSelectedCard(single);
   }
-  if (!force && !pivot && !card && !customQuery.trim() && activeSource !== "local") {
+  if (!force && !pivot && !cards.length && !wholeBoardVibe && !customQuery.trim() && activeSource !== "local") {
     return;
   }
 
@@ -272,7 +286,8 @@ async function refreshForCurrentContext({ force = false } = {}) {
     if (!req.query && !pivot.arenaBlockId && !pivot.localPath) {
       req.query = [pivot.title, ...(pivot.tags || []).slice(0, 2)].filter(Boolean).join(" ").trim();
     }
-  } else if (card) {
+  } else if (cards.length === 1) {
+    const card = cards[0];
     req.seedBoardId = state.board?.id || null;
     req.seedCardId = card.id;
     const src = cardImageSrc(card);
@@ -281,6 +296,11 @@ async function refreshForCurrentContext({ force = false } = {}) {
     if (card.arenaChannelSlug) req.arenaChannelSlug = card.arenaChannelSlug;
     if (card.aspect) req.aspect = card.aspect;
     if (Array.isArray(card.tags) && card.tags.length) req.tags = card.tags;
+  } else if (cards.length > 1) {
+    req.seedBoardId = state.board?.id || null;
+    req.seedCardIds = cards.map((card) => card.id);
+  } else if (wholeBoardVibe && state.board?.id) {
+    req.seedBoardId = state.board.id;
   }
 
   const token = ++searchToken;
@@ -309,11 +329,13 @@ async function refreshForCurrentContext({ force = false } = {}) {
 }
 
 function spotNextToSelected(w, h) {
-  const card = selectedVisualCard();
-  if (card && state.board) {
+  const cards = selectedVisualCards();
+  if (cards.length && state.board) {
     const pad = 20;
-    const baseX = card.x + card.w + 24;
-    const baseY = card.y;
+    const maxRight = Math.max(...cards.map((c) => c.x + c.w));
+    const minTop = Math.min(...cards.map((c) => c.y));
+    const baseX = maxRight + 24;
+    const baseY = minTop;
     const overlaps = (x, y) =>
       state.board.cards.some(
         (other) =>
@@ -426,24 +448,32 @@ function dropPaletteAsColorCards(palette) {
 }
 
 function addTagToSelectedCard(raw) {
-  const card = selectedVisualCard();
-  if (!card) return;
+  const cards = selectedVisualCards();
+  if (!cards.length) return;
   const tag = String(raw || "").trim().slice(0, 40);
   if (!tag) return;
-  const existing = Array.isArray(card.tags) ? [...card.tags] : [];
-  if (existing.some((entry) => entry.toLowerCase() === tag.toLowerCase())) return;
   checkpoint();
-  card.tags = [...existing, tag];
+  let changed = false;
+  for (const card of cards) {
+    const existing = Array.isArray(card.tags) ? [...card.tags] : [];
+    if (existing.some((entry) => entry.toLowerCase() === tag.toLowerCase())) continue;
+    card.tags = [...existing, tag];
+    changed = true;
+  }
+  if (!changed) return;
   markDirty("save");
   void refreshForCurrentContext({ force: true });
   renderPanel();
 }
 
 function removeTagFromSelectedCard(tag) {
-  const card = selectedVisualCard();
-  if (!card || !Array.isArray(card.tags)) return;
+  const cards = selectedVisualCards();
+  if (!cards.length) return;
   checkpoint();
-  card.tags = card.tags.filter((entry) => entry !== tag);
+  for (const card of cards) {
+    if (!Array.isArray(card.tags)) continue;
+    card.tags = card.tags.filter((entry) => entry !== tag);
+  }
   markDirty("save");
   void refreshForCurrentContext({ force: true });
   renderPanel();
@@ -477,7 +507,8 @@ function sourceLabel(source) {
 
 function renderPlaqueHtml() {
   const pivot = currentPivot();
-  const card = selectedVisualCard();
+  const cards = selectedVisualCards();
+  const card = cards.length === 1 ? cards[0] : null;
 
   if (pivot) {
     const imgSrc = tileImageSrc(pivot);
@@ -609,8 +640,91 @@ function renderPlaqueHtml() {
     </section>`;
   }
 
+  if (cards.length > 1) {
+    const palette = seedAnalysis?.palette?.length ? seedAnalysis.palette : [];
+    const tagSet = new Set();
+    for (const c of cards) {
+      for (const t of c.tags || []) tagSet.add(t);
+    }
+    const sharedTags = [...tagSet].slice(0, 8);
+    const suggestedMood = (seedAnalysis?.moodTags || [])
+      .filter((t) => !["landscape", "portrait", "square"].includes(t))
+      .filter((t) => !sharedTags.some((u) => u.toLowerCase() === t.toLowerCase()))
+      .slice(0, 4);
+    const thumbs = cards.slice(0, 4);
+    return `<section class="mn-insp-plaque is-multi">
+      <div class="mn-insp-collage count-${thumbs.length}">
+        ${thumbs
+          .map(
+            (item) =>
+              `<div class="mn-insp-collage-cell"><img src="${escapeHtml(
+                resolvePreviewMediaSrc(cardImageSrc(item))
+              )}" alt="" draggable="false" /></div>`
+          )
+          .join("")}
+        <span class="mn-insp-hero-badge">${cards.length} images blended</span>
+      </div>
+      <div class="mn-insp-plaque-body">
+        <div class="mn-insp-plaque-top">
+          <div class="mn-insp-plaque-title">Multi-image vibe</div>
+          <span class="mn-insp-plaque-dims">${cards.length} selected</span>
+        </div>
+        ${
+          palette.length
+            ? `<div class="mn-insp-palette-row">
+                <div class="mn-insp-swatches">
+                  ${palette
+                    .map(
+                      (hex) =>
+                        `<button type="button" class="mn-insp-swatch" style="background:${escapeHtml(
+                          hex
+                        )}" data-insp-copy-hex="${escapeHtml(hex)}" title="Copy ${escapeHtml(hex)}"></button>`
+                    )
+                    .join("")}
+                </div>
+                <button type="button" class="mn-insp-mini-btn" data-insp-drop-palette title="Add blended palette as Color cards">
+                  ${icon("plus", 11)}<span>Palette</span>
+                </button>
+              </div>`
+            : ""
+        }
+        <div class="mn-insp-tags">
+          ${sharedTags
+            .map(
+              (tag) =>
+                `<span class="mn-insp-tag">${escapeHtml(
+                  tag
+                )}<button type="button" class="mn-insp-tag-x" data-insp-remove-tag="${escapeHtml(
+                  tag
+                )}" title="Remove tag from selected images" aria-label="Remove tag">${icon("close", 10)}</button></span>`
+            )
+            .join("")}
+          ${suggestedMood
+            .map(
+              (mood) =>
+                `<button type="button" class="mn-insp-tag is-suggested" data-insp-add-tag="${escapeHtml(
+                  mood
+                )}" title="Add mood tag to all selected images">+ ${escapeHtml(mood)}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="mn-insp-tag-form">
+          <span class="mn-insp-tag-icon">${icon("tag", 12)}</span>
+          <input type="text" class="mn-insp-tag-input" data-insp-tag-input placeholder="Tag all ${cards.length} images..." />
+        </div>
+      </div>
+    </section>`;
+  }
+
   return `<section class="mn-insp-empty-plaque">
-    <p class="mn-insp-hint">Select any image on your board to inspect its palette and see visually similar references, or explore a vibe below.</p>
+    <p class="mn-insp-hint">Select one or several images on your board to blend their palette and find visually similar references, or explore a vibe below.</p>
+    ${
+      boardHasVisualCards()
+        ? `<button type="button" class="mn-btn mn-btn-primary mn-insp-board-vibe" data-insp-whole-board>
+            ${icon("sparkle", 13)}<span>${wholeBoardVibe ? "Refreshing whole-board vibe" : "Match this whole board's vibe"}</span>
+          </button>`
+        : ""
+    }
     <div class="mn-insp-starters">
       ${STARTER_VIBES.map(
         (vibe) =>
@@ -789,7 +903,17 @@ function renderPanel() {
           ).join("")}
         </div>
         <div class="mn-insp-feed-head">
-          <span>${currentPivot() ? "More like this" : selectedVisualCard() ? "More like this" : "Explore"}</span>
+          <span>${
+            currentPivot()
+              ? "More like this"
+              : selectedVisualCards().length > 1
+                ? "More like these"
+                : selectedVisualCard()
+                  ? "More like this"
+                  : wholeBoardVibe
+                    ? "Board vibe"
+                    : "Explore"
+          }</span>
           ${
             feedSourcesUsed.length
               ? `<span class="mn-insp-sources-used">${escapeHtml(
@@ -852,9 +976,18 @@ async function onPanelClick(event) {
     }
     return;
   }
+  if (target.closest("[data-insp-whole-board]")) {
+    wholeBoardVibe = true;
+    pivotStack = [];
+    customQuery = "";
+    seedAnalysis = null;
+    void refreshForCurrentContext({ force: true });
+    renderPanel();
+    return;
+  }
   if (target.closest("[data-insp-drop-palette]")) {
-    const card = selectedVisualCard();
-    const palette = seedAnalysis?.palette?.length ? seedAnalysis.palette : card?.palette || [];
+    const cards = selectedVisualCards();
+    const palette = seedAnalysis?.palette?.length ? seedAnalysis.palette : cards[0]?.palette || [];
     dropPaletteAsColorCards(palette);
     return;
   }
