@@ -677,8 +677,29 @@ await page.waitForTimeout(300);
 const redoBox = await note.boundingBox();
 check("Redo re-applies move", Math.abs(redoBox.x - dragAfter.x) < 14);
 
-// ---------------------------------------------------------------- horizontal resize
+// ---------------------------------------------------------------- selection ring + 2D resize
 await ensureCardVisible(note);
+const perfMode = await page.evaluate(() => document.documentElement.dataset.performance);
+const noteSelectedShadow = await note.evaluate((el) => getComputedStyle(el).boxShadow);
+const awayFromNote = await emptyPoint(-80, -80);
+await page.mouse.click(awayFromNote.x, awayFromNote.y);
+await page.waitForTimeout(200);
+const noteUnselectedShadow = await note.evaluate((el) => getComputedStyle(el).boxShadow);
+const noteBoxForSelect = await note.boundingBox();
+await page.mouse.click(noteBoxForSelect.x + 24, noteBoxForSelect.y + 18);
+await page.waitForTimeout(200);
+const noteReselectedShadow = await note.evaluate((el) => ({
+  selected: el.classList.contains("is-selected"),
+  shadow: getComputedStyle(el).boxShadow,
+}));
+check(
+  "Top-level card selection ring stays visible in default performance mode",
+  noteReselectedShadow.selected &&
+    noteReselectedShadow.shadow !== noteUnselectedShadow &&
+    noteSelectedShadow !== noteUnselectedShadow,
+  `perf=${perfMode} shadow=${noteReselectedShadow.shadow}`
+);
+
 const sizeBefore = await note.boundingBox();
 const handle = await note.locator(".mn-resize").boundingBox();
 await page.mouse.move(handle.x + 3, handle.y + handle.height / 2);
@@ -688,19 +709,41 @@ await page.mouse.up();
 await page.waitForTimeout(300);
 const sizeAfter = await note.boundingBox();
 check(
-  "Resize is horizontal only",
+  "Horizontal corner drag widens without forcing custom height",
   sizeAfter.width > sizeBefore.width + 50 && Math.abs(sizeAfter.height - sizeBefore.height) < 12,
   `${Math.round(sizeBefore.width)}x${Math.round(sizeBefore.height)} -> ${Math.round(sizeAfter.width)}x${Math.round(sizeAfter.height)}`
+);
+const verticalHandle = await note.locator(".mn-resize").boundingBox();
+await page.mouse.move(verticalHandle.x + 4, verticalHandle.y + 4);
+await page.mouse.down();
+await page.mouse.move(verticalHandle.x + 24, verticalHandle.y + 94, { steps: 8 });
+await page.mouse.up();
+await page.waitForTimeout(300);
+const sizeAfter2D = await note.boundingBox();
+const hasCustomAfterDrag = await note.evaluate((el) => el.classList.contains("has-custom-height"));
+check(
+  "Diagonal corner drag resizes card height as well as width",
+  sizeAfter2D.height > sizeAfter.height + 55 && hasCustomAfterDrag,
+  `${Math.round(sizeAfter.width)}x${Math.round(sizeAfter.height)} -> ${Math.round(sizeAfter2D.width)}x${Math.round(sizeAfter2D.height)}`
+);
+await note.locator(".mn-resize").dblclick();
+await page.waitForTimeout(250);
+const sizeAfterReset = await note.boundingBox();
+const hasCustomAfterReset = await note.evaluate((el) => el.classList.contains("has-custom-height"));
+check(
+  "Double-clicking the resize corner restores auto-height",
+  !hasCustomAfterReset && sizeAfterReset.height < sizeAfter2D.height - 30,
+  `${Math.round(sizeAfter2D.height)} -> ${Math.round(sizeAfterReset.height)}`
 );
 const grip = await note.locator(".mn-resize").boundingBox();
 check(
   "Resize grip sits in the bottom-right corner",
-  Math.abs(grip.x + grip.width - (sizeAfter.x + sizeAfter.width)) < 6 &&
-    Math.abs(grip.y + grip.height - (sizeAfter.y + sizeAfter.height)) < 6,
+  Math.abs(grip.x + grip.width - (sizeAfterReset.x + sizeAfterReset.width)) < 6 &&
+    Math.abs(grip.y + grip.height - (sizeAfterReset.y + sizeAfterReset.height)) < 6,
   `${Math.round(grip.x)},${Math.round(grip.y)}`
 );
 // Park the note away from the canvas centre so later card handles are not covered by it.
-await page.mouse.move(sizeAfter.x + 30, sizeAfter.y + 12);
+await page.mouse.move(sizeAfterReset.x + 30, sizeAfterReset.y + 12);
 await page.mouse.down();
 await page.mouse.move(1240, 800, { steps: 8 });
 await page.mouse.up();
@@ -2132,8 +2175,57 @@ await nestedComment.locator('[data-field="comment-draft"]').fill("Nested comment
 await nestedComment.locator('[data-action="send-comment"]').click();
 await page.waitForTimeout(400);
 check("Nested board comment saved", (await nestedComment.innerText()).includes("Nested comment"));
+
+// Seed visual cards (an image + a color swatch) inside the nested board to verify rich visual
+// sub-board preview rendering, centering, lead cover thumbnail and palette dots on return.
+await page.evaluate(async () => {
+  const { createCard } = await import("/js/model.js");
+  const { state, markDirty, saveNow } = await import("/js/store.js");
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="220"><rect width="320" height="220" fill="#4AA3A3"/><circle cx="160" cy="110" r="64" fill="#F4E7D3"/></svg>';
+  const imageCard = createCard("image", 460, 120, {
+    src: `data:image/svg+xml,${encodeURIComponent(svg)}`,
+    caption: "Mood",
+  });
+  const colorCard = createCard("color", 760, 120, {
+    color: "#D9705F",
+    name: "Coral",
+  });
+  state.board.cards.push(imageCard, colorCard);
+  markDirty("board");
+  await saveNow();
+});
+await page.waitForTimeout(300);
+
 await page.locator(".mn-crumb").first().click();
-await page.waitForTimeout(700);
+await page.waitForTimeout(800);
+const visualBoardPreview = await boardCard.evaluate((el) => {
+  const preview = el.querySelector(".mn-board-preview");
+  const previewRect = preview.getBoundingClientRect();
+  const shapes = [...preview.querySelectorAll(".mn-project-shape")];
+  const lefts = shapes.map((s) => s.getBoundingClientRect().left - previewRect.left);
+  const rights = shapes.map((s) => s.getBoundingClientRect().right - previewRect.left);
+  const minLeft = lefts.length ? Math.min(...lefts) : 0;
+  const maxRight = rights.length ? Math.max(...rights) : 0;
+  const centerDelta = Math.abs((minLeft + maxRight) / 2 - previewRect.width / 2);
+  return {
+    imgCount: preview.querySelectorAll(".mn-project-shape-image img").length,
+    colorSwatchCount: preview.querySelectorAll(".mn-project-shape-color .mn-project-shape-swatch").length,
+    hasCoverThumb: Boolean(el.querySelector(".mn-board-meta-icon.has-thumb img")),
+    paletteDots: el.querySelectorAll(".mn-board-palette .mn-board-swatch").length,
+    centerDelta,
+  };
+});
+check(
+  "Nested board preview renders images, colors, centered layout and cover visuals",
+  visualBoardPreview.imgCount >= 1 &&
+    visualBoardPreview.colorSwatchCount >= 1 &&
+    visualBoardPreview.hasCoverThumb &&
+    visualBoardPreview.paletteDots >= 1 &&
+    visualBoardPreview.centerDelta < 8,
+  JSON.stringify(visualBoardPreview)
+);
+
 await page.click("#comment-count");
 await page.waitForTimeout(900);
 const popupText = await page.locator(".mn-comments-pop").innerText();
