@@ -1967,6 +1967,33 @@ fn set_pexels_key_cmd(db: State<'_, AppDb>, key: String) -> Result<bool, String>
 }
 
 #[tauri::command]
+fn get_arette_config_cmd(db: State<'_, AppDb>) -> Result<references::AretteConfig, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    Ok(references::get_arette_config(&conn))
+}
+
+#[tauri::command]
+fn set_arette_config_cmd(
+    db: State<'_, AppDb>,
+    url: String,
+    token: Option<String>,
+) -> Result<references::AretteConfig, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    references::set_arette_config(&conn, &url, token.as_deref())
+}
+
+#[tauri::command]
+async fn get_arette_status_cmd(app: tauri::AppHandle) -> Result<Value, String> {
+    let root = root_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_db_at(&root)?;
+        references::arette_status(&conn)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn analyze_card_image(
     app: tauri::AppHandle,
     src: String,
@@ -3683,6 +3710,9 @@ pub fn run() {
             set_arena_token_cmd,
             get_pexels_key_status,
             set_pexels_key_cmd,
+            get_arette_config_cmd,
+            set_arette_config_cmd,
+            get_arette_status_cmd,
             analyze_card_image,
             search_references_cmd,
             import_reference_image

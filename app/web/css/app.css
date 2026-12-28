@@ -8674,6 +8674,72 @@ html[data-read-only="true"] #app.is-read-only .mn-toolrail {
   font-weight: 600;
 }
 
+.mn-insp-arette-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--ky-radius-control);
+  background: var(--ky-control);
+  box-shadow: var(--ky-hairline);
+}
+
+.mn-insp-arette-look {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+}
+
+.mn-insp-arette-lbl {
+  flex: none;
+  color: var(--ky-muted);
+  font-weight: 600;
+}
+
+.mn-insp-arette-val {
+  flex: none;
+  min-width: 28px;
+  text-align: right;
+  font-family: var(--ky-mono);
+  font-size: 10px;
+  color: var(--ky-soft);
+}
+
+.mn-insp-range {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 4px;
+  accent-color: var(--ky-accent);
+  cursor: pointer;
+}
+
+.mn-insp-arette-avoid {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--ky-palette-black-5, #fafafa);
+  box-shadow: var(--ky-hairline);
+}
+
+.mn-insp-avoid-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ky-text);
+  font-family: inherit;
+  font-size: 10px;
+  outline: none;
+}
+
+.mn-insp-avoid-input::placeholder {
+  color: var(--ky-soft);
+}
+
 .mn-insp-feed-head {
   display: flex;
   align-items: center;

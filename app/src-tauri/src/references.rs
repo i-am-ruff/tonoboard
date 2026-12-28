@@ -8,7 +8,7 @@ use image::DynamicImage;
 use reqwest::blocking::Client;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,8 +27,18 @@ pub const META_REF_FOLDERS: &str = "ref_folders";
 pub const META_ACTIVE_CONTEXT: &str = "active_context";
 pub const META_ARENA_TOKEN: &str = "arena_token";
 pub const META_PEXELS_KEY: &str = "pexels_key";
+pub const META_ARETTE_URL: &str = "arette_url";
+pub const META_ARETTE_TOKEN: &str = "arette_token";
+pub const DEFAULT_ARETTE_URL: &str = "http://127.0.0.1:8790";
 
 type ScoredReference = (f32, Option<Vec<f32>>, ReferenceItem);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AretteConfig {
+    pub url: String,
+    pub token_configured: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +69,7 @@ pub struct ReferenceQuery {
     pub source: Option<String>,
     pub seed_path: Option<String>,
     pub seed_url: Option<String>,
+    pub seed_arette_id: Option<String>,
     pub seed_board_id: Option<String>,
     pub seed_card_id: Option<String>,
     #[serde(default)]
@@ -69,6 +80,9 @@ pub struct ReferenceQuery {
     pub aspect: Option<f64>,
     #[serde(default)]
     pub tags: Vec<String>,
+    pub avoid: Option<String>,
+    pub look: Option<f32>,
+    pub variety: Option<f32>,
     pub limit: Option<usize>,
 }
 
@@ -223,6 +237,60 @@ pub fn get_pexels_key(conn: &Connection) -> Option<String> {
 
 pub fn set_pexels_key(conn: &Connection, key: &str) -> Result<(), String> {
     set_meta_value(conn, META_PEXELS_KEY, key.trim())
+}
+
+pub fn normalize_arette_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_ARETTE_URL.to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "invalid Arette server URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("Arette URL must start with http:// or https://".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn get_arette_url(conn: &Connection) -> String {
+    get_meta_value(conn, META_ARETTE_URL)
+        .ok()
+        .flatten()
+        .and_then(|raw| normalize_arette_url(&raw).ok())
+        .unwrap_or_else(|| DEFAULT_ARETTE_URL.to_string())
+}
+
+pub fn get_arette_token(conn: &Connection) -> Option<String> {
+    get_meta_value(conn, META_ARETTE_TOKEN)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn get_arette_config(conn: &Connection) -> AretteConfig {
+    AretteConfig {
+        url: get_arette_url(conn),
+        token_configured: get_arette_token(conn).is_some(),
+    }
+}
+
+pub fn set_arette_config(
+    conn: &Connection,
+    url: &str,
+    token: Option<&str>,
+) -> Result<AretteConfig, String> {
+    let normalized = normalize_arette_url(url)?;
+    set_meta_value(conn, META_ARETTE_URL, &normalized)?;
+    if let Some(tok) = token {
+        set_meta_value(conn, META_ARETTE_TOKEN, tok.trim())?;
+    }
+    Ok(get_arette_config(conn))
+}
+
+pub fn arette_status(conn: &Connection) -> Result<Value, String> {
+    let base_url = get_arette_url(conn);
+    let token = get_arette_token(conn);
+    arette_get_json(&base_url, token.as_deref(), "/v1/status", 3)
 }
 
 fn file_mtime_ms(path: &Path) -> i64 {
@@ -401,6 +469,23 @@ pub fn import_image_to_assets(
                 .unwrap_or_else(|| "image.png".into());
             (bytes, name)
         }
+        "arette" => {
+            let base_url = get_arette_url(conn);
+            let token = get_arette_token(conn);
+            let (bytes, content_type) = arette_fetch_file(&base_url, token.as_deref(), source)?;
+            let ext = match content_type.as_deref() {
+                Some("image/jpeg") | Some("image/jpg") => "jpg",
+                Some("image/webp") => "webp",
+                Some("image/gif") => "gif",
+                Some("image/bmp") => "bmp",
+                _ => "png",
+            };
+            let name = suggested_name
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| ensure_extension(s, ext))
+                .unwrap_or_else(|| format!("arette.{ext}"));
+            (bytes, name)
+        }
         other => return Err(format!("unsupported source_type: {other}")),
     };
 
@@ -486,6 +571,9 @@ pub fn load_reference_thumbnail(
     } else {
         &item.image_url
     };
+    if url.starts_with("data:") {
+        return vision::load_image_source(url, &[]).ok();
+    }
     let (bytes, _) = fetch_remote_image_bytes(client, url, MAX_THUMB_BYTES).ok()?;
     vision::decode_image_bytes(&bytes).ok()
 }
@@ -647,8 +735,13 @@ pub fn search_references(
         .collect();
     if analyses.is_empty() {
         if let Some(seed_url) = req.seed_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if let Ok(seed_client) = build_http_client(6) {
-                if let Ok((bytes, _)) = fetch_remote_image_bytes(&seed_client, seed_url, MAX_THUMB_BYTES)
+            if seed_url.starts_with("data:") {
+                if let Ok(img) = vision::load_image_source(seed_url, &[]) {
+                    analyses.push(vision::analyze_dynamic_image(&img));
+                }
+            } else if let Ok(seed_client) = build_http_client(6) {
+                if let Ok((bytes, _)) =
+                    fetch_remote_image_bytes(&seed_client, seed_url, MAX_THUMB_BYTES)
                 {
                     if let Ok(img) = vision::decode_image_bytes(&bytes) {
                         analyses.push(vision::analyze_dynamic_image(&img));
@@ -696,6 +789,32 @@ pub fn search_references(
     let mut buckets: Vec<Vec<ReferenceItem>> = Vec::new();
     let mut local_scored: Vec<ScoredReference> = Vec::new();
     let mut remote_pool: Vec<ReferenceItem> = Vec::new();
+
+    // Dedicated neural visual-search path for Arette (local or VPN endpoint). Results are already
+    // ranked by Arette's content + style model and thumbnails arrive inline as data: URIs.
+    if source == "arette" {
+        let base_url = get_arette_url(conn);
+        let token = get_arette_token(conn);
+        let text = if explicit_query { raw_query.as_str() } else { "" };
+        let items = search_arette(
+            &base_url,
+            token.as_deref(),
+            assets_dir,
+            &ref_folders,
+            text,
+            &seed_paths,
+            req,
+            limit,
+        )?;
+        return Ok(ReferenceSearchResult {
+            items,
+            seed_analysis,
+            seed_count,
+            effective_query,
+            sources_used: vec!["arette".into()],
+            warnings,
+        });
+    }
 
     let is_blended = matches!(source.as_str(), "similar" | "all");
     let pexels_key = get_pexels_key(conn);
@@ -2455,6 +2574,280 @@ fn search_openverse(
     Ok(items)
 }
 
+// ------------------------------------------------------------------ Arette visual search engine
+
+fn arette_is_loopback(base_url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("127.0.0.1") | Some("localhost") | Some("::1") | Some("[::1]")
+    )
+}
+
+fn validate_arette_id(raw: &str) -> Result<String, String> {
+    let id = raw.trim().trim_start_matches("arette:");
+    if id.is_empty()
+        || id.len() > 160
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        || id.contains("..")
+    {
+        return Err("invalid Arette image id".into());
+    }
+    Ok(id.to_string())
+}
+
+fn build_arette_client(base_url: &str, timeout_secs: u64) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .user_agent(REF_USER_AGENT);
+    if arette_is_loopback(base_url) {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| format!("could not initialize Arette client: {e}"))
+}
+
+fn arette_get_json(
+    base_url: &str,
+    token: Option<&str>,
+    path: &str,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    let client = build_arette_client(base_url, timeout_secs)?;
+    let mut req = client.get(format!("{base_url}{path}"));
+    if let Some(tok) = token.filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let reply = req
+        .send()
+        .map_err(|_| format!("Arette is not running at {base_url}"))?;
+    let status = reply.status();
+    let text = reply.text().map_err(|e| e.to_string())?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|_| format!("Arette returned HTTP {status}"))?;
+    if let Some(message) = value["error"]["message"].as_str() {
+        return Err(message.to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("Arette returned HTTP {status}"));
+    }
+    Ok(value)
+}
+
+fn arette_post_json(
+    base_url: &str,
+    token: Option<&str>,
+    path: &str,
+    body: &Value,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    let client = build_arette_client(base_url, timeout_secs)?;
+    let mut req = client
+        .post(format!("{base_url}{path}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_string());
+    if let Some(tok) = token.filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let reply = req
+        .send()
+        .map_err(|_| format!("Arette is not running at {base_url}"))?;
+    let status = reply.status();
+    let text = reply.text().map_err(|e| e.to_string())?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|_| format!("Arette returned HTTP {status}"))?;
+    if let Some(message) = value["error"]["message"].as_str() {
+        return Err(message.to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("Arette returned HTTP {status}"));
+    }
+    Ok(value)
+}
+
+/// Fetch a full-size Arette image as bytes via GET /v1/images/{id}/file (works for both local
+/// 127.0.0.1 and remote VPN Arette deployments without depending on shared disk paths).
+fn arette_fetch_file(
+    base_url: &str,
+    token: Option<&str>,
+    raw_id: &str,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    let id = validate_arette_id(raw_id)?;
+    let client = build_arette_client(base_url, 45)?;
+    let mut req = client.get(format!("{base_url}/v1/images/{id}/file"));
+    if let Some(tok) = token.filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let reply = req
+        .send()
+        .map_err(|_| format!("Arette is not running at {base_url}"))?;
+    let status = reply.status();
+    let content_type = reply
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+    let bytes = reply
+        .bytes()
+        .map_err(|error| format!("could not read image from Arette: {error}"))?;
+    if !status.is_success() {
+        if let Ok(err_json) = serde_json::from_slice::<Value>(&bytes) {
+            if let Some(msg) = err_json["error"]["message"].as_str() {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!("Arette returned HTTP {status}"));
+    }
+    if bytes.is_empty() {
+        return Err("Arette returned an empty image".into());
+    }
+    if bytes.len() > MAX_REMOTE_IMAGE_BYTES {
+        return Err("Arette image exceeds the 25 MB limit".into());
+    }
+    Ok((bytes.to_vec(), content_type))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_arette(
+    base_url: &str,
+    token: Option<&str>,
+    assets_dir: &Path,
+    ref_folders: &[String],
+    query: &str,
+    seed_paths: &[String],
+    req: &ReferenceQuery,
+    limit: usize,
+) -> Result<Vec<ReferenceItem>, String> {
+    let loopback = arette_is_loopback(base_url);
+    let mut likes: Vec<String> = Vec::new();
+
+    if let Some(raw_id) = req.seed_arette_id.as_deref() {
+        if let Ok(clean_id) = validate_arette_id(raw_id) {
+            likes.push(clean_id);
+        }
+    } else if !seed_paths.is_empty() {
+        let mut allowed_roots: Vec<PathBuf> = vec![assets_dir.to_path_buf()];
+        for folder in ref_folders {
+            allowed_roots.push(PathBuf::from(folder));
+        }
+        let root_refs: Vec<&Path> = allowed_roots.iter().map(PathBuf::as_path).collect();
+        for path_str in seed_paths.iter().take(40) {
+            if loopback || path_str.starts_with("data:") || path_str.starts_with("http") {
+                likes.push(path_str.clone());
+            } else if let Ok(img) = vision::load_image_source(path_str, &root_refs) {
+                if let Ok(enc) = vision::encode_image_for_mcp(&img, 512) {
+                    likes.push(format!("data:{};base64,{}", enc.mime_type, enc.base64));
+                }
+            }
+        }
+    } else if let Some(seed_url) = req.seed_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        likes.push(seed_url.to_string());
+    }
+
+    let trimmed_text = query.trim();
+    if likes.is_empty() && trimmed_text.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut body = json!({
+        "limit": limit.clamp(1, 48),
+        "inline_thumbs": true,
+    });
+    if !likes.is_empty() {
+        body["like"] = json!(likes);
+    }
+    if !trimmed_text.is_empty() {
+        body["text"] = json!(trimmed_text);
+    }
+    if let Some(avoid) = req.avoid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["avoid"] = json!(avoid);
+    }
+    if let Some(look) = req.look.filter(|v| v.is_finite()) {
+        body["look"] = json!(look.clamp(0.0, 1.0));
+    }
+    if let Some(variety) = req.variety.filter(|v| v.is_finite()) {
+        body["variety"] = json!(variety.clamp(0.0, 1.0));
+    }
+
+    // First search on a new board encodes its pictures once (~10-35s), so allow a 120s timeout.
+    let found = arette_post_json(base_url, token, "/v1/search", &body, 120)?;
+    let items = found["items"].as_array().cloned().unwrap_or_default();
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            let raw_id = item["id"].as_str()?.trim();
+            if raw_id.is_empty() {
+                return None;
+            }
+            let title = item["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Arette reference")
+                .to_string();
+            let thumb_url = item["thumb"].as_str().unwrap_or_default().to_string();
+            let url_str = item["url"].as_str().map(str::trim).unwrap_or_default();
+            let image_url = if !url_str.is_empty() {
+                url_str.to_string()
+            } else {
+                format!("{base_url}/v1/images/{raw_id}/file")
+            };
+            let source_url = if url_str.starts_with("http://") || url_str.starts_with("https://") {
+                Some(url_str.to_string())
+            } else {
+                None
+            };
+            let width = item["width"].as_u64().map(|v| v as u32);
+            let height = item["height"].as_u64().map(|v| v as u32);
+            let aspect = match (width, height) {
+                (Some(w), Some(h)) if h > 0 => {
+                    Some((w as f64 / h as f64 * 1000.0).round() / 1000.0)
+                }
+                _ => None,
+            };
+            let similarity = item["score"]
+                .as_f64()
+                .map(|v| ((v as f32).clamp(0.0, 1.0) * 100.0).round() / 100.0);
+            let accent_color = item["colours"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .map(String::from);
+            let creator = item["source"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            Some(ReferenceItem {
+                id: format!("arette:{raw_id}"),
+                source: "arette".into(),
+                title,
+                thumb_url,
+                image_url,
+                source_url,
+                creator,
+                width,
+                height,
+                aspect,
+                similarity,
+                arena_block_id: None,
+                arena_channel_slug: None,
+                arena_channel_title: None,
+                tags: Vec::new(),
+                accent_color,
+                local_path: None,
+            })
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2484,5 +2877,22 @@ mod tests {
         assert_eq!(nearest_wallhaven_hex((0x68, 0x0a, 0x08)), "660000");
         assert_eq!(nearest_wallhaven_hex((0x9c, 0x6a, 0x36)), "996633");
         assert_eq!(nearest_wallhaven_hex((0x44, 0x45, 0x54)), "424153");
+    }
+
+    #[test]
+    fn validates_arette_urls_and_ids() {
+        assert_eq!(normalize_arette_url("").unwrap(), DEFAULT_ARETTE_URL);
+        assert_eq!(
+            normalize_arette_url("http://127.0.0.1:8790/").unwrap(),
+            "http://127.0.0.1:8790"
+        );
+        assert!(normalize_arette_url("ftp://example.com").is_err());
+        assert!(arette_is_loopback("http://127.0.0.1:8790"));
+        assert!(arette_is_loopback("http://localhost:8790"));
+        assert!(!arette_is_loopback("https://arette.io"));
+        assert!(!arette_is_loopback("http://10.0.0.5:8790"));
+        assert_eq!(validate_arette_id("arette:abc_123-4").unwrap(), "abc_123-4");
+        assert!(validate_arette_id("../etc/passwd").is_err());
+        assert!(validate_arette_id("foo/bar").is_err());
     }
 }

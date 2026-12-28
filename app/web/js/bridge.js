@@ -589,3 +589,18 @@ export async function setPexelsKey(key) {
   return false;
 }
 
+export async function getAretteConfig() {
+  if (hasTauri) return invoke("get_arette_config_cmd");
+  return { url: "http://127.0.0.1:8790", tokenConfigured: false };
+}
+
+export async function setAretteConfig(url, token = null) {
+  if (hasTauri) return invoke("set_arette_config_cmd", { url: String(url || ""), token });
+  return { url: String(url || "http://127.0.0.1:8790"), tokenConfigured: Boolean(token) };
+}
+
+export async function getAretteStatus() {
+  if (hasTauri) return invoke("get_arette_status_cmd");
+  throw new Error("Arette requires the desktop app");
+}
+

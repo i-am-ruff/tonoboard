@@ -15,8 +15,10 @@ import { checkpoint, markDirty, selectedCards, setSelection, state, subscribe } 
 import { toast } from "./ui.js";
 
 const AUTO_OPEN_KEY = "ky.inspiration.autoOpen";
+const SOURCE_KEY = "ky.inspiration.source";
 const SOURCES = [
   { key: "similar", label: "More like this" },
+  { key: "arette", label: "Arette" },
   { key: "arena", label: "Are.na" },
   { key: "museum", label: "Art" },
   { key: "openverse", label: "Photos" },
@@ -36,10 +38,13 @@ let triggerBtn = null;
 let open = false;
 let userDismissed = false;
 let autoOpen = readAutoOpen();
-let activeSource = "similar";
+let activeSource = readStoredSource();
 let customQuery = "";
+let aretteAvoid = "";
+let aretteLook = null;
 let settingsOpen = false;
 let loading = false;
+let inFlightKey = "";
 let searchToken = 0;
 let analysisToken = 0;
 let lastBoardId = null;
@@ -54,8 +59,29 @@ let pivotStack = [];
 let refFolders = [];
 let arenaTokenConfigured = false;
 let pexelsKeyConfigured = false;
+let aretteConfig = { url: "http://127.0.0.1:8790", tokenConfigured: false };
+let aretteStatusText = "";
 let dragState = null;
 let recentlyAdded = new Set();
+
+function readStoredSource() {
+  try {
+    const raw = localStorage.getItem(SOURCE_KEY);
+    if (raw && SOURCES.some((entry) => entry.key === raw)) return raw;
+  } catch {
+    /* ignore */
+  }
+  return "similar";
+}
+
+function storeSource(value) {
+  activeSource = SOURCES.some((entry) => entry.key === value) ? value : "similar";
+  try {
+    localStorage.setItem(SOURCE_KEY, activeSource);
+  } catch {
+    /* ignore */
+  }
+}
 
 function readAutoOpen() {
   try {
@@ -209,10 +235,23 @@ async function refreshSettingsData() {
     refFolders = await bridge.listReferenceFolders();
     arenaTokenConfigured = await bridge.getArenaTokenStatus();
     pexelsKeyConfigured = await bridge.getPexelsKeyStatus();
+    aretteConfig = (await bridge.getAretteConfig()) || {
+      url: "http://127.0.0.1:8790",
+      tokenConfigured: false,
+    };
   } catch {
     refFolders = [];
     arenaTokenConfigured = false;
     pexelsKeyConfigured = false;
+  }
+  try {
+    const st = await bridge.getAretteStatus();
+    const count = Number(st?.images);
+    aretteStatusText = Number.isFinite(count)
+      ? `Connected · ${count.toLocaleString()} images`
+      : "Connected";
+  } catch {
+    aretteStatusText = "Not running";
   }
   if (open && settingsOpen) renderPanel();
 }
@@ -276,12 +315,21 @@ async function refreshForCurrentContext({ force = false } = {}) {
 
   const req = {
     source: activeSource,
-    limit: 18,
+    limit: activeSource === "arette" ? 24 : 18,
   };
   if (customQuery.trim()) {
     req.query = customQuery.trim();
   }
+  if (activeSource === "arette") {
+    if (aretteAvoid.trim()) req.avoid = aretteAvoid.trim();
+    if (typeof aretteLook === "number" && Number.isFinite(aretteLook)) {
+      req.look = aretteLook;
+    }
+  }
   if (pivot) {
+    if (pivot.source === "arette" && pivot.id) {
+      req.seedAretteId = pivot.id.replace(/^arette:/, "");
+    }
     if (pivot.arenaBlockId) req.arenaBlockId = pivot.arenaBlockId;
     if (pivot.arenaChannelSlug) req.arenaChannelSlug = pivot.arenaChannelSlug;
     if (pivot.localPath) {
@@ -308,7 +356,15 @@ async function refreshForCurrentContext({ force = false } = {}) {
     req.seedBoardId = state.board.id;
   }
 
+  // Avoid sending duplicate identical requests while a slow search (e.g. Arette first-run board
+  // measurement) is already in flight.
+  const requestKey = JSON.stringify(req);
+  if (loading && requestKey === inFlightKey) {
+    return;
+  }
+
   const token = ++searchToken;
+  inFlightKey = requestKey;
   loading = true;
   renderPanel();
   try {
@@ -328,6 +384,7 @@ async function refreshForCurrentContext({ force = false } = {}) {
   } finally {
     if (token === searchToken) {
       loading = false;
+      inFlightKey = "";
       renderPanel();
     }
   }
@@ -369,8 +426,9 @@ function spotNextToSelected(w, h) {
 
 async function addReferenceToBoard(item, dropWorldPoint = null) {
   if (!state.board || !item) return;
-  const sourceType = item.localPath ? "path" : "url";
-  const source = item.localPath || item.imageUrl || item.thumbUrl;
+  const fromArette = item.source === "arette";
+  const sourceType = fromArette ? "arette" : item.localPath ? "path" : "url";
+  const source = fromArette ? item.id : item.localPath || item.imageUrl || item.thumbUrl;
   if (!source) return;
 
   toast("Adding image to board...");
@@ -494,6 +552,8 @@ function tileImageSrc(item) {
 
 function sourceLabel(source) {
   switch (source) {
+    case "arette":
+      return "Arette";
     case "wallhaven":
       return "Wallhaven";
     case "pexels":
@@ -774,6 +834,31 @@ function renderSettingsHtml() {
     </label>
     <div class="mn-insp-settings-block">
       <div class="mn-insp-settings-head">
+        <span>Arette visual index</span>
+        <span class="mn-insp-muted">${escapeHtml(aretteStatusText || "Checking...")}</span>
+      </div>
+      <div class="mn-insp-muted">Local or VPN Arette server (default http://127.0.0.1:8790).</div>
+      <div class="mn-insp-token-row">
+        <input type="text" class="ky-input" data-insp-arette-url value="${escapeHtml(
+          aretteConfig.url || "http://127.0.0.1:8790"
+        )}" placeholder="http://127.0.0.1:8790" />
+      </div>
+      <div class="mn-insp-token-row">
+        <input type="password" class="ky-input" data-insp-arette-token placeholder="${
+          aretteConfig.tokenConfigured
+            ? "Bearer token saved (enter new to replace)"
+            : "Optional Bearer token (for VPN/remote host)"
+        }" />
+        <button type="button" class="mn-insp-mini-btn" data-insp-save-arette>Save</button>
+        ${
+          aretteConfig.tokenConfigured
+            ? `<button type="button" class="mn-insp-mini-btn" data-insp-clear-arette-token>Clear</button>`
+            : ""
+        }
+      </div>
+    </div>
+    <div class="mn-insp-settings-block">
+      <div class="mn-insp-settings-head">
         <span>Local reference folders</span>
         <button type="button" class="mn-insp-mini-btn" data-insp-pick-folder>${icon("folder", 12)}<span>Add folder</span></button>
       </div>
@@ -830,18 +915,56 @@ function renderSettingsHtml() {
   </section>`;
 }
 
+function renderAretteControlsHtml() {
+  if (activeSource !== "arette") return "";
+  const sliderVal = typeof aretteLook === "number" ? aretteLook : 0.25;
+  const label =
+    typeof aretteLook === "number" ? `${Math.round(aretteLook * 100)}%` : "Auto";
+  return `<div class="mn-insp-arette-bar">
+    <div class="mn-insp-arette-look">
+      <span class="mn-insp-arette-lbl" title="0 = subject match, 100% = light, colour and texture">Look</span>
+      <input type="range" min="0" max="1" step="0.05" value="${sliderVal}" class="mn-insp-range" data-insp-arette-look />
+      <span class="mn-insp-arette-val">${escapeHtml(label)}</span>
+      ${
+        typeof aretteLook === "number"
+          ? `<button type="button" class="mn-insp-link-btn" data-insp-arette-look-reset title="Reset to automatic look weight">Auto</button>`
+          : ""
+      }
+    </div>
+    <div class="mn-insp-arette-avoid">
+      <input type="text" class="mn-insp-avoid-input" data-insp-arette-avoid value="${escapeHtml(
+        aretteAvoid
+      )}" placeholder="Avoid (e.g. text, people, neon)..." />
+      ${
+        aretteAvoid
+          ? `<button type="button" class="mn-insp-clear" data-insp-clear-avoid title="Clear avoid">${icon(
+              "close",
+              11
+            )}</button>`
+          : ""
+      }
+    </div>
+  </div>`;
+}
+
 function renderMasonryHtml() {
   if (loading) {
-    return `<div class="mn-insp-status">Finding visually related references...</div>`;
+    const msg =
+      activeSource === "arette"
+        ? "Searching Arette... (first search on a new board measures its images)"
+        : "Finding visually related references...";
+    return `<div class="mn-insp-status">${escapeHtml(msg)}</div>`;
   }
   if (!feedItems.length) {
     const warn = feedWarnings.length
       ? `<div class="mn-insp-warn">${escapeHtml(feedWarnings[0])}</div>`
       : "";
     const hint =
-      activeSource === "local"
-        ? "Add a local reference folder above or add more images across your boards to see offline visual matches."
-        : "Type a mood/style query, paste an Are.na channel URL, or select an image card on your board.";
+      activeSource === "arette"
+        ? "Select image(s) on your board or enter a mood query. Make sure `python -m arette.api` is running."
+        : activeSource === "local"
+          ? "Add a local reference folder above or add more images across your boards to see offline visual matches."
+          : "Type a mood/style query, paste an Are.na channel URL, or select an image card on your board.";
     return `<div class="mn-insp-status">${escapeHtml(hint)}${warn}</div>`;
   }
 
@@ -899,8 +1022,10 @@ function renderPanel() {
   if (!panelEl || !open) return;
   const activeEl = document.activeElement;
   const keepSearch = activeEl?.matches?.("[data-insp-search]");
+  const keepAvoid = activeEl?.matches?.("[data-insp-arette-avoid]");
   const searchVal = keepSearch ? activeEl.value : customQuery;
   const searchSel = keepSearch ? activeEl.selectionStart : null;
+  const avoidSel = keepAvoid ? activeEl.selectionStart : null;
 
   panelEl.innerHTML = `
     <header class="mn-insp-head">
@@ -949,6 +1074,7 @@ function renderPanel() {
               }" data-insp-source="${src.key}" role="tab">${src.label}</button>`
           ).join("")}
         </div>
+        ${renderAretteControlsHtml()}
         <div class="mn-insp-feed-head">
           <span>${
             currentPivot()
@@ -979,6 +1105,12 @@ function renderPanel() {
     if (input) {
       input.focus();
       if (typeof searchSel === "number") input.setSelectionRange(searchSel, searchSel);
+    }
+  } else if (keepAvoid) {
+    const input = panelEl.querySelector("[data-insp-arette-avoid]");
+    if (input) {
+      input.focus();
+      if (typeof avoidSel === "number") input.setSelectionRange(avoidSel, avoidSel);
     }
   }
 }
@@ -1064,9 +1196,49 @@ async function onPanelClick(event) {
   }
   const sourceTab = target.closest("[data-insp-source]");
   if (sourceTab) {
-    activeSource = sourceTab.dataset.inspSource || "similar";
+    const next = sourceTab.dataset.inspSource || "similar";
+    if (next !== activeSource || !loading) {
+      storeSource(next);
+      void refreshForCurrentContext({ force: true });
+      renderPanel();
+    }
+    return;
+  }
+  if (target.closest("[data-insp-arette-look-reset]")) {
+    aretteLook = null;
     void refreshForCurrentContext({ force: true });
     renderPanel();
+    return;
+  }
+  if (target.closest("[data-insp-clear-avoid]")) {
+    aretteAvoid = "";
+    void refreshForCurrentContext({ force: true });
+    renderPanel();
+    return;
+  }
+  if (target.closest("[data-insp-save-arette]")) {
+    const urlInput = panelEl.querySelector("[data-insp-arette-url]");
+    const tokInput = panelEl.querySelector("[data-insp-arette-token]");
+    const urlVal = (urlInput?.value || "").trim();
+    const tokVal = (tokInput?.value || "").trim();
+    try {
+      aretteConfig = await bridge.setAretteConfig(urlVal, tokVal ? tokVal : null);
+      toast("Arette settings saved");
+      await refreshSettingsData();
+      if (activeSource === "arette") void refreshForCurrentContext({ force: true });
+    } catch (error) {
+      toast(String(error?.message || error || "Could not save Arette settings"));
+    }
+    return;
+  }
+  if (target.closest("[data-insp-clear-arette-token]")) {
+    try {
+      aretteConfig = await bridge.setAretteConfig(aretteConfig.url || "", "");
+      toast("Arette token cleared");
+      await refreshSettingsData();
+    } catch {
+      /* ignore */
+    }
     return;
   }
   if (target.closest("[data-insp-add-pivot]")) {
@@ -1180,6 +1352,15 @@ function onPanelImageError(event) {
 function onPanelChange(event) {
   if (event.target.matches("[data-insp-auto-open]")) {
     storeAutoOpen(event.target.checked);
+    return;
+  }
+  if (event.target.matches("[data-insp-arette-look]")) {
+    const parsed = Number(event.target.value);
+    if (Number.isFinite(parsed)) {
+      aretteLook = Math.round(parsed * 100) / 100;
+      void refreshForCurrentContext({ force: true });
+      renderPanel();
+    }
   }
 }
 
@@ -1187,6 +1368,12 @@ function onPanelKeyDown(event) {
   if (event.key === "Enter" && event.target.matches("[data-insp-search]")) {
     event.preventDefault();
     customQuery = event.target.value.trim();
+    void refreshForCurrentContext({ force: true });
+    return;
+  }
+  if (event.key === "Enter" && event.target.matches("[data-insp-arette-avoid]")) {
+    event.preventDefault();
+    aretteAvoid = event.target.value.trim();
     void refreshForCurrentContext({ force: true });
     return;
   }

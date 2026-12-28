@@ -141,7 +141,7 @@ fn initialize_result(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "khaoyu-board", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Local-first Khaoyu Board boards in SQLite with visual inspection and reference discovery. Start with get_active_context (to see what board/card the user selected in the desktop app) or list_boards. Visual tools: view_board (renders a spatial canvas or numbered contact sheet image + card ID legend), get_card_image (returns the actual image + palette/mood analysis), search_references (searches local reference folders, color-matched Wallhaven photography, optional Pexels hex-color photography, Are.na v3 channels/block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse, visually re-ranking remote candidates against the seed image and returning a numbered contact sheet image + URLs), add_image_card (imports from URL, local file path, or base64 directly into local assets with auto aspect ratio). Write & organize tools: create_board, update_board, delete_board, create_card, update_card, delete_card, batch_edit (atomic multi-op), arrange_cards (masonry/grid/row/column + optional colored section), add_comment, connect_cards."
+        "instructions": "Local-first Khaoyu Board boards in SQLite with visual inspection and reference discovery. Start with get_active_context (to see what board/card the user selected in the desktop app) or list_boards. Visual tools: view_board (renders a spatial canvas or numbered contact sheet image + card ID legend), get_card_image (returns the actual image + palette/mood analysis), search_references (searches Arette neural visual search when running, local reference folders, color-matched Wallhaven photography, optional Pexels hex-color photography, Are.na v3 channels/block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse, returning a numbered contact sheet image + URLs), add_image_card (imports from URL, local file path, base64, or Arette id directly into local assets with auto aspect ratio). Write & organize tools: create_board, update_board, delete_board, create_card, update_card, delete_card, batch_edit (atomic multi-op), arrange_cards (masonry/grid/row/column + optional colored section), add_comment, connect_cards."
     })
 }
 
@@ -287,12 +287,12 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "add_image_card",
-            "description": "Import an image from a remote URL, local file path, or base64 payload into local Khaoyu Board assets and place it on a board with exact aspect ratio, extracted color palette and optional caption/tags/source attribution.",
+            "description": "Import an image from a remote URL, local file path, base64 payload, or Arette image id into local Khaoyu Board assets and place it on a board with exact aspect ratio, extracted color palette and optional caption/tags/source attribution.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "board_id": { "type": "string" },
-                    "source_type": { "type": "string", "enum": ["url", "path", "base64"] },
+                    "source_type": { "type": "string", "enum": ["url", "path", "base64", "arette"] },
                     "source": { "type": "string" },
                     "filename": { "type": "string" },
                     "caption": { "type": "string" },
@@ -312,17 +312,20 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "search_references",
-            "description": "Discover visual inspiration references across local reference folders/boards, color-matched Wallhaven photography, optional Pexels hex-color photography, Are.na v3 curated channels and block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse. When seeded with card(s) or a board, candidates are visually re-ranked by pixel color, tone, palette and spatial layout similarity with near-duplicate suppression. Supports single-image (similar_to_board_id + similar_to_card_id), few-images blended vibe (similar_to_board_id + similar_to_card_ids), whole-board blended vibe (similar_to_board_id alone), Are.na block graph (arena_block_id), or free-text query. Returns a numbered #1..#N contact sheet image so you can visually pick matching references and add them via add_image_card or batch_edit.",
+            "description": "Discover visual inspiration references across Arette neural visual search (source='arette', supporting avoid/look/variety), local reference folders/boards, color-matched Wallhaven photography, optional Pexels hex-color photography, Are.na v3 curated channels and block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse. Supports single-image (similar_to_board_id + similar_to_card_id), few-images blended vibe (similar_to_board_id + similar_to_card_ids), whole-board blended vibe (similar_to_board_id alone), Are.na block graph (arena_block_id), or free-text query. Returns a numbered #1..#N contact sheet image so you can visually pick matching references and add them via add_image_card or batch_edit.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string" },
-                    "source": { "type": "string", "enum": ["all", "similar", "local", "wallhaven", "pexels", "arena", "museum", "openverse"] },
+                    "source": { "type": "string", "enum": ["all", "similar", "arette", "local", "wallhaven", "pexels", "arena", "museum", "openverse"] },
                     "similar_to_board_id": { "type": "string" },
                     "similar_to_card_id": { "type": "string" },
                     "similar_to_card_ids": { "type": "array", "items": { "type": "string" } },
                     "arena_block_id": { "type": "integer" },
                     "arena_channel_slug": { "type": "string" },
+                    "avoid": { "type": "string" },
+                    "look": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "variety": { "type": "number", "minimum": 0, "maximum": 1 },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 24 },
                     "include_contact_sheet": { "type": "boolean" }
                 },
@@ -921,6 +924,9 @@ fn tool_search_references(
         seed_card_ids,
         arena_block_id: args.get("arena_block_id").and_then(Value::as_u64),
         arena_channel_slug: optional_str(args, "arena_channel_slug"),
+        avoid: optional_str(args, "avoid"),
+        look: args.get("look").and_then(Value::as_f64).map(|v| v as f32),
+        variety: args.get("variety").and_then(Value::as_f64).map(|v| v as f32),
         limit: Some(limit),
         ..Default::default()
     };
