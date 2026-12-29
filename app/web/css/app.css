@@ -8740,6 +8740,22 @@ html[data-read-only="true"] #app.is-read-only .mn-toolrail {
   color: var(--ky-soft);
 }
 
+.mn-insp-arette-est {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--ky-soft);
+}
+
+.mn-insp-load-more {
+  width: 100%;
+  height: 28px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+
 .mn-insp-feed-head {
   display: flex;
   align-items: center;

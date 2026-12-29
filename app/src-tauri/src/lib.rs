@@ -1977,9 +1977,10 @@ fn set_arette_config_cmd(
     db: State<'_, AppDb>,
     url: String,
     token: Option<String>,
+    helper_url: Option<String>,
 ) -> Result<references::AretteConfig, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    references::set_arette_config(&conn, &url, token.as_deref())
+    references::set_arette_config(&conn, &url, token.as_deref(), helper_url.as_deref())
 }
 
 #[tauri::command]

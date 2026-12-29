@@ -591,12 +591,16 @@ export async function setPexelsKey(key) {
 
 export async function getAretteConfig() {
   if (hasTauri) return invoke("get_arette_config_cmd");
-  return { url: "http://127.0.0.1:8790", tokenConfigured: false };
+  return { url: "http://127.0.0.1:8790", helperUrl: "", tokenConfigured: false };
 }
 
-export async function setAretteConfig(url, token = null) {
-  if (hasTauri) return invoke("set_arette_config_cmd", { url: String(url || ""), token });
-  return { url: String(url || "http://127.0.0.1:8790"), tokenConfigured: Boolean(token) };
+export async function setAretteConfig(url, token = null, helperUrl = null) {
+  if (hasTauri) return invoke("set_arette_config_cmd", { url: String(url || ""), token, helperUrl });
+  return {
+    url: String(url || "http://127.0.0.1:8790"),
+    helperUrl: String(helperUrl || ""),
+    tokenConfigured: Boolean(token),
+  };
 }
 
 export async function getAretteStatus() {

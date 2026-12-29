@@ -326,6 +326,9 @@ fn tool_definitions() -> Vec<Value> {
                     "avoid": { "type": "string" },
                     "look": { "type": "number", "minimum": 0, "maximum": 1 },
                     "variety": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "blend": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "exclude": { "type": "array", "items": { "type": "string" } },
+                    "wait": { "type": "integer", "minimum": 0, "maximum": 60 },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 24 },
                     "include_contact_sheet": { "type": "boolean" }
                 },
@@ -927,6 +930,18 @@ fn tool_search_references(
         avoid: optional_str(args, "avoid"),
         look: args.get("look").and_then(Value::as_f64).map(|v| v as f32),
         variety: args.get("variety").and_then(Value::as_f64).map(|v| v as f32),
+        blend: args.get("blend").and_then(Value::as_f64).map(|v| v as f32),
+        exclude: args
+            .get("exclude")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        wait: args.get("wait").and_then(Value::as_u64).map(|v| v as u32),
         limit: Some(limit),
         ..Default::default()
     };

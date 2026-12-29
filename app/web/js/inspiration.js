@@ -42,6 +42,10 @@ let activeSource = readStoredSource();
 let customQuery = "";
 let aretteAvoid = "";
 let aretteLook = null;
+let aretteVariety = null;
+let aretteEstimated = 0;
+let loadingMore = false;
+let hasMoreArette = false;
 let settingsOpen = false;
 let loading = false;
 let inFlightKey = "";
@@ -59,7 +63,7 @@ let pivotStack = [];
 let refFolders = [];
 let arenaTokenConfigured = false;
 let pexelsKeyConfigured = false;
-let aretteConfig = { url: "http://127.0.0.1:8790", tokenConfigured: false };
+let aretteConfig = { url: "http://127.0.0.1:8790", helperUrl: "", tokenConfigured: false };
 let aretteStatusText = "";
 let dragState = null;
 let recentlyAdded = new Set();
@@ -237,6 +241,7 @@ async function refreshSettingsData() {
     pexelsKeyConfigured = await bridge.getPexelsKeyStatus();
     aretteConfig = (await bridge.getAretteConfig()) || {
       url: "http://127.0.0.1:8790",
+      helperUrl: "",
       tokenConfigured: false,
     };
   } catch {
@@ -246,12 +251,16 @@ async function refreshSettingsData() {
   }
   try {
     const st = await bridge.getAretteStatus();
-    const count = Number(st?.images);
-    aretteStatusText = Number.isFinite(count)
-      ? `Connected · ${count.toLocaleString()} images`
-      : "Connected";
+    if (st?.authRequired) {
+      aretteStatusText = "Online · API key required";
+    } else {
+      const count = Number(st?.images);
+      aretteStatusText = Number.isFinite(count)
+        ? `Connected · ${count.toLocaleString()} images`
+        : "Connected";
+    }
   } catch {
-    aretteStatusText = "Not running";
+    aretteStatusText = "Offline / unreachable";
   }
   if (open && settingsOpen) renderPanel();
 }
@@ -302,17 +311,9 @@ async function analyzeSelectedCard(card) {
   }
 }
 
-async function refreshForCurrentContext({ force = false } = {}) {
+function buildSearchRequest({ append = false } = {}) {
   const pivot = currentPivot();
   const cards = selectedVisualCards();
-  const single = cards.length === 1 ? cards[0] : null;
-  if (!pivot && single && !seedAnalysis) {
-    void analyzeSelectedCard(single);
-  }
-  if (!force && !pivot && !cards.length && !wholeBoardVibe && !customQuery.trim() && activeSource !== "local") {
-    return;
-  }
-
   const req = {
     source: activeSource,
     limit: activeSource === "arette" ? 24 : 18,
@@ -324,6 +325,14 @@ async function refreshForCurrentContext({ force = false } = {}) {
     if (aretteAvoid.trim()) req.avoid = aretteAvoid.trim();
     if (typeof aretteLook === "number" && Number.isFinite(aretteLook)) {
       req.look = aretteLook;
+    }
+    if (typeof aretteVariety === "number" && Number.isFinite(aretteVariety)) {
+      req.variety = aretteVariety;
+    }
+    if (append && feedItems.length) {
+      req.exclude = feedItems
+        .filter((item) => item.source === "arette" && item.id)
+        .map((item) => item.id.replace(/^arette:/, ""));
     }
   }
   if (pivot) {
@@ -355,35 +364,80 @@ async function refreshForCurrentContext({ force = false } = {}) {
   } else if (wholeBoardVibe && state.board?.id) {
     req.seedBoardId = state.board.id;
   }
+  return req;
+}
 
-  // Avoid sending duplicate identical requests while a slow search (e.g. Arette first-run board
-  // measurement) is already in flight.
+async function refreshForCurrentContext({ force = false, append = false } = {}) {
+  const pivot = currentPivot();
+  const cards = selectedVisualCards();
+  const single = cards.length === 1 ? cards[0] : null;
+  if (!pivot && single && !seedAnalysis) {
+    void analyzeSelectedCard(single);
+  }
+  if (
+    !force &&
+    !append &&
+    !pivot &&
+    !cards.length &&
+    !wholeBoardVibe &&
+    !customQuery.trim() &&
+    activeSource !== "local"
+  ) {
+    return;
+  }
+  if (append && (loading || loadingMore || activeSource !== "arette")) {
+    return;
+  }
+
+  const req = buildSearchRequest({ append });
+
+  // Avoid sending duplicate identical requests while a slow search is already in flight.
   const requestKey = JSON.stringify(req);
-  if (loading && requestKey === inFlightKey) {
+  if (!append && loading && requestKey === inFlightKey) {
     return;
   }
 
   const token = ++searchToken;
   inFlightKey = requestKey;
-  loading = true;
+  if (append) {
+    loadingMore = true;
+  } else {
+    loading = true;
+    loadingMore = false;
+    aretteEstimated = 0;
+    hasMoreArette = false;
+  }
   renderPanel();
   try {
     const result = await bridge.searchReferences(req);
     if (token !== searchToken) return;
-    feedItems = Array.isArray(result?.items) ? result.items : [];
+    const incoming = Array.isArray(result?.items) ? result.items : [];
+    if (append) {
+      const seen = new Set(feedItems.map((i) => i.id));
+      const added = incoming.filter((i) => i?.id && !seen.has(i.id));
+      feedItems = [...feedItems, ...added];
+      hasMoreArette = added.length >= 4;
+    } else {
+      feedItems = incoming;
+      hasMoreArette = activeSource === "arette" && incoming.length >= 8;
+    }
     feedEffectiveQuery = result?.effectiveQuery || "";
     feedSourcesUsed = Array.isArray(result?.sourcesUsed) ? result.sourcesUsed : [];
     feedWarnings = Array.isArray(result?.warnings) ? result.warnings : [];
+    aretteEstimated = Number(result?.aretteEstimated) || 0;
     if (result?.seedAnalysis) {
       seedAnalysis = result.seedAnalysis;
     }
   } catch (error) {
     if (token !== searchToken) return;
-    feedItems = [];
+    if (!append) feedItems = [];
+    hasMoreArette = false;
     feedWarnings = [String(error?.message || error || "Reference search failed")];
+    if (append) toast(feedWarnings[0]);
   } finally {
     if (token === searchToken) {
       loading = false;
+      loadingMore = false;
       inFlightKey = "";
       renderPanel();
     }
@@ -837,17 +891,17 @@ function renderSettingsHtml() {
         <span>Arette visual index</span>
         <span class="mn-insp-muted">${escapeHtml(aretteStatusText || "Checking...")}</span>
       </div>
-      <div class="mn-insp-muted">Local or VPN Arette server (default http://127.0.0.1:8790).</div>
+      <div class="mn-insp-muted">Local or remote HTTPS Arette server (default http://127.0.0.1:8790).</div>
       <div class="mn-insp-token-row">
         <input type="text" class="ky-input" data-insp-arette-url value="${escapeHtml(
           aretteConfig.url || "http://127.0.0.1:8790"
-        )}" placeholder="http://127.0.0.1:8790" />
+        )}" placeholder="https://your-arette-server or http://127.0.0.1:8790" />
       </div>
       <div class="mn-insp-token-row">
         <input type="password" class="ky-input" data-insp-arette-token placeholder="${
           aretteConfig.tokenConfigured
-            ? "Bearer token saved (enter new to replace)"
-            : "Optional Bearer token (for VPN/remote host)"
+            ? "API key saved (enter new to replace)"
+            : "Bearer API key (required for HTTPS server)"
         }" />
         <button type="button" class="mn-insp-mini-btn" data-insp-save-arette>Save</button>
         ${
@@ -855,6 +909,11 @@ function renderSettingsHtml() {
             ? `<button type="button" class="mn-insp-mini-btn" data-insp-clear-arette-token>Clear</button>`
             : ""
         }
+      </div>
+      <div class="mn-insp-token-row">
+        <input type="text" class="ky-input" data-insp-arette-helper value="${escapeHtml(
+          aretteConfig.helperUrl || ""
+        )}" placeholder="Optional local GPU helper (http://127.0.0.1:8791)" title="Optional local --measure-only helper for exact SigLIP 2 moods on a remote server" />
       </div>
     </div>
     <div class="mn-insp-settings-block">
@@ -917,17 +976,30 @@ function renderSettingsHtml() {
 
 function renderAretteControlsHtml() {
   if (activeSource !== "arette") return "";
-  const sliderVal = typeof aretteLook === "number" ? aretteLook : 0.25;
-  const label =
+  const lookSlider = typeof aretteLook === "number" ? aretteLook : 0.25;
+  const lookLabel =
     typeof aretteLook === "number" ? `${Math.round(aretteLook * 100)}%` : "Auto";
+  const varSlider = typeof aretteVariety === "number" ? aretteVariety : 0.15;
+  const varLabel =
+    typeof aretteVariety === "number" ? `${Math.round(aretteVariety * 100)}%` : "Auto";
   return `<div class="mn-insp-arette-bar">
     <div class="mn-insp-arette-look">
       <span class="mn-insp-arette-lbl" title="0 = subject match, 100% = light, colour and texture">Look</span>
-      <input type="range" min="0" max="1" step="0.05" value="${sliderVal}" class="mn-insp-range" data-insp-arette-look />
-      <span class="mn-insp-arette-val">${escapeHtml(label)}</span>
+      <input type="range" min="0" max="1" step="0.05" value="${lookSlider}" class="mn-insp-range" data-insp-arette-look />
+      <span class="mn-insp-arette-val">${escapeHtml(lookLabel)}</span>
       ${
         typeof aretteLook === "number"
-          ? `<button type="button" class="mn-insp-link-btn" data-insp-arette-look-reset title="Reset to automatic look weight">Auto</button>`
+          ? `<button type="button" class="mn-insp-link-btn" data-insp-arette-look-reset title="Reset look to auto">Auto</button>`
+          : ""
+      }
+    </div>
+    <div class="mn-insp-arette-look">
+      <span class="mn-insp-arette-lbl" title="0 = closest matches, 100% = most varied results">Variety</span>
+      <input type="range" min="0" max="1" step="0.05" value="${varSlider}" class="mn-insp-range" data-insp-arette-variety />
+      <span class="mn-insp-arette-val">${escapeHtml(varLabel)}</span>
+      ${
+        typeof aretteVariety === "number"
+          ? `<button type="button" class="mn-insp-link-btn" data-insp-arette-variety-reset title="Reset variety to auto">Auto</button>`
           : ""
       }
     </div>
@@ -944,6 +1016,14 @@ function renderAretteControlsHtml() {
           : ""
       }
     </div>
+    ${
+      aretteEstimated > 0
+        ? `<div class="mn-insp-arette-est">
+            <span>Mood estimated for ${aretteEstimated} image${aretteEstimated > 1 ? "s" : ""}</span>
+            <button type="button" class="mn-insp-link-btn" data-insp-arette-refresh>Refresh</button>
+          </div>`
+        : ""
+    }
   </div>`;
 }
 
@@ -951,7 +1031,7 @@ function renderMasonryHtml() {
   if (loading) {
     const msg =
       activeSource === "arette"
-        ? "Searching Arette... (first search on a new board measures its images)"
+        ? "Searching Arette... (first search measures new board images)"
         : "Finding visually related references...";
     return `<div class="mn-insp-status">${escapeHtml(msg)}</div>`;
   }
@@ -961,7 +1041,7 @@ function renderMasonryHtml() {
       : "";
     const hint =
       activeSource === "arette"
-        ? "Select image(s) on your board or enter a mood query. Make sure `python -m arette.api` is running."
+        ? "Select image(s) on your board or enter a mood query. Configure your Arette server URL & API key in Settings (folder icon)."
         : activeSource === "local"
           ? "Add a local reference folder above or add more images across your boards to see offline visual matches."
           : "Type a mood/style query, paste an Are.na channel URL, or select an image card on your board.";
@@ -1012,10 +1092,17 @@ function renderMasonryHtml() {
     </article>`;
   };
 
+  const loadMoreHtml =
+    activeSource === "arette" && hasMoreArette
+      ? `<button type="button" class="mn-btn mn-insp-load-more" data-insp-load-more ${
+          loadingMore ? "disabled" : ""
+        }>${loadingMore ? "Loading more..." : "Load more"}</button>`
+      : "";
+
   return `<div class="mn-insp-masonry">
     <div class="mn-insp-col">${left.map(tileHtml).join("")}</div>
     <div class="mn-insp-col">${right.map(tileHtml).join("")}</div>
-  </div>`;
+  </div>${loadMoreHtml}`;
 }
 
 function renderPanel() {
@@ -1210,6 +1297,20 @@ async function onPanelClick(event) {
     renderPanel();
     return;
   }
+  if (target.closest("[data-insp-arette-variety-reset]")) {
+    aretteVariety = null;
+    void refreshForCurrentContext({ force: true });
+    renderPanel();
+    return;
+  }
+  if (target.closest("[data-insp-arette-refresh]")) {
+    void refreshForCurrentContext({ force: true });
+    return;
+  }
+  if (target.closest("[data-insp-load-more]")) {
+    void refreshForCurrentContext({ append: true });
+    return;
+  }
   if (target.closest("[data-insp-clear-avoid]")) {
     aretteAvoid = "";
     void refreshForCurrentContext({ force: true });
@@ -1219,10 +1320,16 @@ async function onPanelClick(event) {
   if (target.closest("[data-insp-save-arette]")) {
     const urlInput = panelEl.querySelector("[data-insp-arette-url]");
     const tokInput = panelEl.querySelector("[data-insp-arette-token]");
+    const helperInput = panelEl.querySelector("[data-insp-arette-helper]");
     const urlVal = (urlInput?.value || "").trim();
     const tokVal = (tokInput?.value || "").trim();
+    const helperVal = (helperInput?.value || "").trim();
     try {
-      aretteConfig = await bridge.setAretteConfig(urlVal, tokVal ? tokVal : null);
+      aretteConfig = await bridge.setAretteConfig(
+        urlVal,
+        tokVal ? tokVal : null,
+        helperVal
+      );
       toast("Arette settings saved");
       await refreshSettingsData();
       if (activeSource === "arette") void refreshForCurrentContext({ force: true });
@@ -1233,8 +1340,12 @@ async function onPanelClick(event) {
   }
   if (target.closest("[data-insp-clear-arette-token]")) {
     try {
-      aretteConfig = await bridge.setAretteConfig(aretteConfig.url || "", "");
-      toast("Arette token cleared");
+      aretteConfig = await bridge.setAretteConfig(
+        aretteConfig.url || "",
+        "",
+        aretteConfig.helperUrl || ""
+      );
+      toast("Arette API key cleared");
       await refreshSettingsData();
     } catch {
       /* ignore */
@@ -1358,6 +1469,15 @@ function onPanelChange(event) {
     const parsed = Number(event.target.value);
     if (Number.isFinite(parsed)) {
       aretteLook = Math.round(parsed * 100) / 100;
+      void refreshForCurrentContext({ force: true });
+      renderPanel();
+    }
+    return;
+  }
+  if (event.target.matches("[data-insp-arette-variety]")) {
+    const parsed = Number(event.target.value);
+    if (Number.isFinite(parsed)) {
+      aretteVariety = Math.round(parsed * 100) / 100;
       void refreshForCurrentContext({ force: true });
       renderPanel();
     }
