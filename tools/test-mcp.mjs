@@ -365,6 +365,81 @@ try {
     JSON.stringify({ seedCount: wholeBoardRefs.data?.seedCount, query: wholeBoardRefs.data?.effectiveQuery })
   );
 
+  // Compact JSON, untitled borderless image height, batched add_images + inline arrange_cards,
+  // batched multi-query search_references, and view_board card_ids subset.
+  const rawBoardText = (await toolRaw("get_board", { board_id: board.board_id })).content.find((c) => c.type === "text")?.text || "";
+  check("MCP responses emit compact single-line JSON", !rawBoardText.includes("\n"), `len=${rawBoardText.length}`);
+
+  const untitledImg = await tool("add_image_card", {
+    board_id: board.board_id,
+    source_type: "base64",
+    source: tinyPngBase64,
+    width: 240,
+  });
+  check(
+    "untitled image cards reserve no extra caption height",
+    untitledImg.card?.w === 240 && untitledImg.card?.h === 240,
+    `${untitledImg.card?.w}x${untitledImg.card?.h}`
+  );
+
+  const superBatch = await tool("batch_edit", {
+    board_id: board.board_id,
+    operations: [
+      {
+        op: "add_images",
+        ref: "mood_sec",
+        sources: [
+          { source: `data:image/png;base64,${tinyPngBase64}`, ref: "bi1", tags: ["warm"] },
+          { source: `data:image/png;base64,${tinyPngBase64}`, ref: "bi2", caption: "With cap" },
+        ],
+        width: 200,
+        layout: "masonry",
+        columns: 2,
+        wrap_section: { title: "Bulk Mood", color: "#DDEBF7" },
+      },
+      { op: "create_card", ref: "bn1", type: "note", text: "Batch arranged note" },
+      { op: "arrange_cards", card_ids: ["bi1", "bn1"], layout: "row", origin_x: 900, origin_y: 120 },
+    ],
+  });
+  check(
+    "batch_edit supports parallel add_images with layout/section and inline arrange_cards",
+    superBatch.applied === 3 &&
+      superBatch.createdIds?.length === 3 &&
+      superBatch.sectionIds?.length === 1 &&
+      superBatch.sectionIds[0].startsWith("section_"),
+    JSON.stringify(superBatch)
+  );
+
+  const subsetView = await toolRaw("view_board", {
+    board_id: board.board_id,
+    mode: "contact_sheet",
+    card_ids: [addedImg.card.id, untitledImg.card.id],
+    max_width: 640,
+  });
+  check(
+    "view_board card_ids filters contact sheet to specific cards",
+    subsetView.image?.type === "image" &&
+      subsetView.data?.shownCount === 2 &&
+      subsetView.data?.legend?.length === 2,
+    `shown=${subsetView.data?.shownCount} total=${subsetView.data?.totalCards}`
+  );
+
+  const batchedRefs = await toolRaw("search_references", {
+    searches: [
+      { label: "Warm", source: "local", similar_to_board_id: board.board_id, similar_to_card_id: addedImg.card.id, limit: 4 },
+      { label: "Board", source: "local", similar_to_board_id: board.board_id, limit: 4 },
+    ],
+    include_contact_sheet: false,
+  });
+  check(
+    "search_references batches multiple queries in one call",
+    Array.isArray(batchedRefs.data?.groups) &&
+      batchedRefs.data.groups.length === 2 &&
+      batchedRefs.data.groups[0].label === "Warm" &&
+      batchedRefs.data.groups[1].label === "Board",
+    JSON.stringify(batchedRefs.data?.groups)
+  );
+
   await tool("delete_board", { board_id: board.board_id });
   const afterDelete = await tool("list_boards", {});
   check("delete_board removes the board tree", !afterDelete.boards.some((row) => row.id === board.board_id || row.id === nested.board_id));

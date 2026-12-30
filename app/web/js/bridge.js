@@ -608,3 +608,8 @@ export async function getAretteStatus() {
   throw new Error("Arette requires the desktop app");
 }
 
+export async function fetchAretteFullImage(id) {
+  if (hasTauri) return invoke("fetch_arette_full_image_cmd", { id: String(id || "") });
+  throw new Error("Arette requires the desktop app");
+}
+

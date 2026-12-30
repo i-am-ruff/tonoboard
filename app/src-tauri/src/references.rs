@@ -61,6 +61,8 @@ pub struct ReferenceItem {
     pub arena_channel_title: Option<String>,
     pub tags: Vec<String>,
     pub accent_color: Option<String>,
+    #[serde(default)]
+    pub colours: Vec<String>,
     pub local_path: Option<String>,
 }
 
@@ -82,6 +84,9 @@ pub struct ReferenceQuery {
     pub aspect: Option<f64>,
     #[serde(default)]
     pub tags: Vec<String>,
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub colours: Vec<String>,
     pub avoid: Option<String>,
     pub look: Option<f32>,
     pub variety: Option<f32>,
@@ -1247,6 +1252,9 @@ fn rerank_remote_candidates(
                 if item.accent_color.is_none() {
                     item.accent_color = cand_analysis.palette.first().cloned();
                 }
+                if item.colours.is_empty() {
+                    item.colours = cand_analysis.palette.clone();
+                }
                 if item.aspect.is_none() && cand_analysis.aspect > 0.0 {
                     item.aspect = Some(cand_analysis.aspect);
                 }
@@ -1574,6 +1582,10 @@ fn search_local_library(
                     .unwrap_or_default()
             },
             accent_color: analysis.as_ref().and_then(|a| a.palette.first().cloned()),
+            colours: analysis
+                .as_ref()
+                .map(|a| a.palette.clone())
+                .unwrap_or_default(),
             local_path: Some(key),
         };
         scored.push((score, sig, item));
@@ -1739,6 +1751,7 @@ fn parse_arena_v3_image_block(
         arena_channel_title: channel_title.map(String::from),
         tags: channel_title.map(|t| vec![t.to_string()]).unwrap_or_default(),
         accent_color: None,
+        colours: Vec::new(),
         local_path: None,
     })
 }
@@ -2163,6 +2176,17 @@ fn fetch_wallhaven_query(
                 arena_channel_title: None,
                 tags: Vec::new(),
                 accent_color,
+                colours: entry
+                    .get("colors")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .take(5)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 local_path: None,
             });
         }
@@ -2374,6 +2398,11 @@ fn search_pexels(
                     .get("avg_color")
                     .and_then(Value::as_str)
                     .map(String::from),
+                colours: entry
+                    .get("avg_color")
+                    .and_then(Value::as_str)
+                    .map(|c| vec![c.to_string()])
+                    .unwrap_or_default(),
                 local_path: None,
             });
         }
@@ -2525,6 +2554,7 @@ fn search_cleveland_art(
                 arena_channel_title: None,
                 tags,
                 accent_color: None,
+                colours: Vec::new(),
                 local_path: None,
             });
         }
@@ -2644,6 +2674,7 @@ fn search_openverse(
                 arena_channel_title: None,
                 tags,
                 accent_color: None,
+                colours: Vec::new(),
                 local_path: None,
             });
         }
@@ -2690,20 +2721,37 @@ fn build_arette_client(base_url: &str, timeout_secs: u64) -> Result<Client, Stri
         .map_err(|e| format!("could not initialize Arette client: {e}"))
 }
 
+/// Fetch a full-size Arette image as a `data:` URI for Spacebar big preview inside the webview
+/// (where CSP and Bearer auth prevent loading Arette full-size URLs directly in an <img> tag).
+pub fn fetch_arette_image_data_url(conn: &Connection, raw_id: &str) -> Result<String, String> {
+    let base_url = get_arette_url(conn);
+    let token = get_arette_token(conn);
+    let (bytes, content_type) = arette_fetch_file(&base_url, token.as_deref(), raw_id)?;
+    let mime = match content_type.as_deref() {
+        Some("image/jpeg") | Some("image/jpg") => "image/jpeg",
+        Some("image/webp") => "image/webp",
+        Some("image/gif") => "image/gif",
+        Some("image/bmp") => "image/bmp",
+        Some("image/png") => "image/png",
+        _ => "image/jpeg",
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
+}
+
 fn arette_http_error(
     status: reqwest::StatusCode,
     retry_after: Option<&str>,
     body_text: &str,
 ) -> String {
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return "Arette requires an API key — add your key in Inspiration Settings (folder icon)."
-            .into();
+        return "API key missing or rejected — check Settings.".into();
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         if let Some(secs) = retry_after.map(str::trim).filter(|s| !s.is_empty()) {
-            return format!("Arette rate limit — try again in {secs}s");
+            return format!("Too many requests — try again in {secs}s.");
         }
-        return "Arette rate limit — please wait a few seconds and try again".into();
+        return "Too many requests — try again in a moment.".into();
     }
     if let Ok(value) = serde_json::from_str::<Value>(body_text) {
         if let Some(message) = value["error"]["message"].as_str() {
@@ -3088,7 +3136,14 @@ fn search_arette(
 
     let likes = build_likes(true);
     let trimmed_text = query.trim();
-    if likes.is_empty() && trimmed_text.is_empty() {
+    let clean_colours: Vec<String> = req
+        .colours
+        .iter()
+        .map(|c| c.trim().to_string())
+        .filter(|c| parse_hex_rgb(c).is_some())
+        .take(5)
+        .collect();
+    if likes.is_empty() && trimmed_text.is_empty() && clean_colours.is_empty() {
         return Ok(AretteSearchOutput {
             items: Vec::new(),
             estimated: None,
@@ -3107,8 +3162,28 @@ fn search_arette(
         if !trimmed_text.is_empty() {
             body["text"] = json!(trimmed_text);
         }
-        if let Some(avoid) = req.avoid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            body["avoid"] = json!(avoid);
+        if !clean_colours.is_empty() {
+            body["colours"] = json!(clean_colours);
+        }
+        if let Some(kind) = req
+            .kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+        {
+            body["kind"] = json!(kind);
+        }
+        if let Some(avoid_raw) = req.avoid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let avoid_list: Vec<String> = avoid_raw
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            if !avoid_list.is_empty() {
+                body["avoid"] = json!(avoid_list);
+            }
         }
         if let Some(look) = req.look.filter(|v| v.is_finite()) {
             body["look"] = json!(look.clamp(0.0, 1.0));
@@ -3124,7 +3199,7 @@ fn search_arette(
                 .exclude
                 .iter()
                 .filter_map(|id| validate_arette_id(id).ok())
-                .take(400)
+                .take(1500)
                 .collect();
             if !clean_excl.is_empty() {
                 body["exclude"] = json!(clean_excl);
@@ -3181,8 +3256,7 @@ fn search_arette(
             let title = item["title"]
                 .as_str()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Arette reference")
+                .unwrap_or("")
                 .to_string();
             let thumb_url = item["thumb"].as_str().unwrap_or_default().to_string();
             let url_str = item["url"].as_str().map(str::trim).unwrap_or_default();
@@ -3207,11 +3281,17 @@ fn search_arette(
             let similarity = item["score"]
                 .as_f64()
                 .map(|v| ((v as f32).clamp(0.0, 1.0) * 100.0).round() / 100.0);
-            let accent_color = item["colours"]
+            let colours: Vec<String> = item["colours"]
                 .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(Value::as_str)
-                .map(String::from);
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .take(5)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let accent_color = colours.first().cloned();
             let creator = item["source"]
                 .as_str()
                 .map(str::trim)
@@ -3234,6 +3314,7 @@ fn search_arette(
                 arena_channel_title: None,
                 tags: Vec::new(),
                 accent_color,
+                colours,
                 local_path: None,
             })
         })

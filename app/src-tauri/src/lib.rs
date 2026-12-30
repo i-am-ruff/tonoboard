@@ -1995,6 +1995,20 @@ async fn get_arette_status_cmd(app: tauri::AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn fetch_arette_full_image_cmd(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<String, String> {
+    let root = root_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_db_at(&root)?;
+        references::fetch_arette_image_data_url(&conn, &id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn analyze_card_image(
     app: tauri::AppHandle,
     src: String,
@@ -3730,6 +3744,7 @@ pub fn run() {
             get_arette_config_cmd,
             set_arette_config_cmd,
             get_arette_status_cmd,
+            fetch_arette_full_image_cmd,
             analyze_card_image,
             search_references_cmd,
             import_reference_image

@@ -95,6 +95,9 @@ export const ICONS = {
   externalLink: P('<path d="M14 4.5h5.5V10"/><path d="M10.5 13.5 19.5 4.5"/><path d="M18.5 13.5v4.5a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 6 5.5h4.5"/>'),
   tag: P('<path d="M11.5 4H5a1 1 0 0 0-1 1v6.5l8.3 8.3a1.5 1.5 0 0 0 2.1 0l5.4-5.4a1.5 1.5 0 0 0 0-2.1L11.5 4Z"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/>'),
   back: P('<path d="M19 12H5M11 6l-6 6 6 6"/>'),
+  sliders: P('<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>'),
+  chevronDown: P('<path d="m6 9 6 6 6-6"/>'),
+  chevronUp: P('<path d="m6 15 6-6 6 6"/>'),
 };
 
 export function icon(name, size = 20) {

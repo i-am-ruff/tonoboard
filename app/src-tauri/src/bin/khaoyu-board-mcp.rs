@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CARD_TYPES: [&str; 17] = [
     "note", "heading", "link", "todo", "document", "comment", "table", "color", "sketch", "image",
@@ -92,7 +92,7 @@ fn main() {
             continue;
         }
         let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
-        let response = match handle(&conn, &assets_dir, &method, &params) {
+        let response = match handle(&conn, &root, &assets_dir, &method, &params) {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             Err(error) => json!({
                 "jsonrpc": "2.0",
@@ -109,6 +109,7 @@ fn main() {
 
 fn handle(
     conn: &Connection,
+    root: &Path,
     assets_dir: &Path,
     method: &str,
     params: &Value,
@@ -117,7 +118,7 @@ fn handle(
         "initialize" => Ok(initialize_result(params)),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
-        "tools/call" => call_tool(conn, assets_dir, params),
+        "tools/call" => call_tool(conn, root, assets_dir, params),
         "resources/list" => Ok(json!({ "resources": [] })),
         "prompts/list" => Ok(json!({ "prompts": [] })),
         "logging/setLevel" => Ok(json!({})),
@@ -141,11 +142,16 @@ fn initialize_result(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "khaoyu-board", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Local-first Khaoyu Board boards in SQLite with visual inspection and reference discovery. Start with get_active_context (to see what board/card the user selected in the desktop app) or list_boards. Visual tools: view_board (renders a spatial canvas or numbered contact sheet image + card ID legend), get_card_image (returns the actual image + palette/mood analysis), search_references (searches Arette neural visual search when running, local reference folders, color-matched Wallhaven photography, optional Pexels hex-color photography, Are.na v3 channels/block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse, returning a numbered contact sheet image + URLs), add_image_card (imports from URL, local file path, base64, or Arette id directly into local assets with auto aspect ratio). Write & organize tools: create_board, update_board, delete_board, create_card, update_card, delete_card, batch_edit (atomic multi-op), arrange_cards (masonry/grid/row/column + optional colored section), add_comment, connect_cards."
+        "instructions": "Local-first Khaoyu Board boards in SQLite with visual inspection and reference discovery. Minimize turns and tokens by batching: (1) Omit board_id (or pass 'active') on view_board/get_board/batch_edit/arrange_cards to target the user's open board without spending a turn on get_active_context. view_board returns the board image, numbered legend, selectedCardIds, and supports card_ids filtering for inspecting specific cards in one call. (2) Batch multiple reference searches into ONE search_references call via 'searches: [...]' (returns one combined numbered contact sheet). Defaults to Arette when configured. (3) Always use batch_edit for multi-card work: combine create_card, add_image_card, add_images (bulk parallel import + auto-layout + optional wrap_section), update_card, delete_card, connect_cards, and arrange_cards (with ref aliases or '$created') into ONE atomic call instead of calling single-card tools in a loop."
     })
 }
 
-fn call_tool(conn: &Connection, assets_dir: &Path, params: &Value) -> Result<Value, String> {
+fn call_tool(
+    conn: &Connection,
+    root: &Path,
+    assets_dir: &Path,
+    params: &Value,
+) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -154,9 +160,9 @@ fn call_tool(conn: &Connection, assets_dir: &Path, params: &Value) -> Result<Val
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    match dispatch(conn, assets_dir, name, &args) {
+    match dispatch(conn, root, assets_dir, name, &args) {
         Ok(ToolResponse::Json(value)) => Ok(json!({
-            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() }]
+            "content": [{ "type": "text", "text": serde_json::to_string(&value).unwrap_or_default() }]
         })),
         Ok(ToolResponse::WithImage { image, data }) => Ok(json!({
             "content": [
@@ -167,7 +173,7 @@ fn call_tool(conn: &Connection, assets_dir: &Path, params: &Value) -> Result<Val
                 },
                 {
                     "type": "text",
-                    "text": serde_json::to_string_pretty(&data).unwrap_or_default()
+                    "text": serde_json::to_string(&data).unwrap_or_default()
                 }
             ]
         })),
@@ -180,6 +186,7 @@ fn call_tool(conn: &Connection, assets_dir: &Path, params: &Value) -> Result<Val
 
 fn dispatch(
     conn: &Connection,
+    root: &Path,
     assets_dir: &Path,
     name: &str,
     args: &Value,
@@ -193,14 +200,14 @@ fn dispatch(
         "get_card" => tool_get_card(conn, args).map(ToolResponse::Json),
         "get_card_image" => tool_get_card_image(conn, assets_dir, args),
         "add_image_card" => tool_add_image_card(conn, assets_dir, args).map(ToolResponse::Json),
-        "search_references" => tool_search_references(conn, assets_dir, args),
+        "search_references" => tool_search_references(conn, root, assets_dir, args),
         "create_board" => tool_create_board(conn, args).map(ToolResponse::Json),
         "update_board" => tool_update_board(conn, args).map(ToolResponse::Json),
         "delete_board" => tool_delete_board(conn, args).map(ToolResponse::Json),
         "create_card" => tool_create_card(conn, args).map(ToolResponse::Json),
         "update_card" => tool_update_card(conn, args).map(ToolResponse::Json),
         "delete_card" => tool_delete_card(conn, args).map(ToolResponse::Json),
-        "batch_edit" => tool_batch_edit(conn, assets_dir, args).map(ToolResponse::Json),
+        "batch_edit" => tool_batch_edit(conn, root, assets_dir, args).map(ToolResponse::Json),
         "arrange_cards" => tool_arrange_cards(conn, args).map(ToolResponse::Json),
         "add_comment" => tool_add_comment(conn, args).map(ToolResponse::Json),
         "connect_cards" => tool_connect_cards(conn, args).map(ToolResponse::Json),
@@ -226,35 +233,33 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "get_board",
-            "description": "Read one board with card geometry, type, tags, palette and a short summary per card, plus connections.",
+            "description": "Read one board with compact card geometry, type, tags, palette and summary per card, plus connections. Omit board_id (or pass 'active') to target the open board.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "board_id": { "type": "string" } },
-                "required": ["board_id"],
+                "properties": { "board_id": { "type": "string", "description": "Board ID, or omit / 'active' for the currently open board." } },
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "get_board_json",
-            "description": "Return the raw board document JSON. Use it for backups or to inspect every card field.",
+            "description": "Return the raw board document JSON. Use it for backups or to inspect every card field. Omit board_id (or pass 'active') for the open board.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "board_id": { "type": "string" } },
-                "required": ["board_id"],
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "view_board",
-            "description": "Visually inspect a board in one call. Returns an MCP image block showing rendered image cards, colors and sections with numbered #1..#N badges, plus a JSON legend mapping each badge number to its card_id, coordinates, tags and palette. Use mode='contact_sheet' for high-legibility moodboard inspection or mode='canvas' (default) to see spatial layout.",
+            "description": "Visually inspect a board (or a specific card_ids subset) in ONE call. Omit board_id (or pass 'active') to inspect the open board without calling get_active_context first. Returns an MCP image block with numbered #1..#N badges, compact legend (card_id, geometry, tags, palette), selectedCardIds and connectionCount. Use mode='contact_sheet' for high-legibility moodboard or subset inspection, or mode='canvas' (default) for spatial layout.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "board_id": { "type": "string" },
+                    "board_id": { "type": "string", "description": "Board ID, or omit / 'active' for the currently open board." },
                     "mode": { "type": "string", "enum": ["canvas", "contact_sheet"] },
+                    "card_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional subset of card IDs to inspect together in one image instead of calling get_card_image repeatedly." },
                     "max_width": { "type": "integer", "minimum": 480, "maximum": 1800 }
                 },
-                "required": ["board_id"],
                 "additionalProperties": false
             }
         }),
@@ -267,13 +272,13 @@ fn tool_definitions() -> Vec<Value> {
                     "board_id": { "type": "string" },
                     "card_id": { "type": "string" }
                 },
-                "required": ["board_id", "card_id"],
+                "required": ["card_id"],
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "get_card_image",
-            "description": "Return the actual visual image of an image card (or link card header) as a native MCP image block alongside its dimensions, extracted 5-color mood palette, mood tags, caption and user tags.",
+            "description": "Return the full visual image of one card as a native MCP image block with palette/mood analysis. To inspect multiple cards at once, prefer view_board with card_ids and mode='contact_sheet'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -281,18 +286,18 @@ fn tool_definitions() -> Vec<Value> {
                     "card_id": { "type": "string" },
                     "max_px": { "type": "integer", "minimum": 64, "maximum": 2048 }
                 },
-                "required": ["board_id", "card_id"],
+                "required": ["card_id"],
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "add_image_card",
-            "description": "Import an image from a remote URL, local file path, base64 payload, or Arette image id into local Khaoyu Board assets and place it on a board with exact aspect ratio, extracted color palette and optional caption/tags/source attribution.",
+            "description": "Import one image (URL, local file path, base64, or Arette id like 'arette:...') and place it on a board. For adding 2+ images or combining with layout/sections, ALWAYS use batch_edit with op='add_images' instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "board_id": { "type": "string" },
-                    "source_type": { "type": "string", "enum": ["url", "path", "base64", "arette"] },
+                    "source_type": { "type": "string", "enum": ["url", "path", "base64", "arette"], "description": "Optional; auto-inferred from source when omitted." },
                     "source": { "type": "string" },
                     "filename": { "type": "string" },
                     "caption": { "type": "string" },
@@ -306,16 +311,22 @@ fn tool_definitions() -> Vec<Value> {
                     "parent_id": { "type": "string" },
                     "near_card_id": { "type": "string" }
                 },
-                "required": ["board_id", "source_type", "source"],
+                "required": ["source"],
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "search_references",
-            "description": "Discover visual inspiration references across Arette neural visual search (source='arette', supporting avoid/look/variety), local reference folders/boards, color-matched Wallhaven photography, optional Pexels hex-color photography, Are.na v3 curated channels and block-connection graphs, Cleveland Museum of Art CC0 collection, and Openverse. Supports single-image (similar_to_board_id + similar_to_card_id), few-images blended vibe (similar_to_board_id + similar_to_card_ids), whole-board blended vibe (similar_to_board_id alone), Are.na block graph (arena_block_id), or free-text query. Returns a numbered #1..#N contact sheet image so you can visually pick matching references and add them via add_image_card or batch_edit.",
+            "description": "Discover visual references (defaults to Arette when configured; also supports local folders, Wallhaven, Pexels, Are.na v3, museum, Openverse). Supports single search OR up to 6 parallel batched searches in ONE call via 'searches: [...]' returning ONE combined numbered #1..#N contact sheet + compact metadata. Pass Arette ids directly to batch_edit op='add_images'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "searches": {
+                        "type": "array",
+                        "maxItems": 6,
+                        "description": "Batch up to 6 reference searches in ONE turn (runs in parallel and returns one combined numbered contact sheet). Each entry accepts label, query, source, similar_to_board_id, similar_to_card_id, similar_to_card_ids, kind, colours, avoid, look, variety, blend, exclude, limit.",
+                        "items": { "type": "object" }
+                    },
                     "query": { "type": "string" },
                     "source": { "type": "string", "enum": ["all", "similar", "arette", "local", "wallhaven", "pexels", "arena", "museum", "openverse"] },
                     "similar_to_board_id": { "type": "string" },
@@ -323,7 +334,9 @@ fn tool_definitions() -> Vec<Value> {
                     "similar_to_card_ids": { "type": "array", "items": { "type": "string" } },
                     "arena_block_id": { "type": "integer" },
                     "arena_channel_slug": { "type": "string" },
-                    "avoid": { "type": "string" },
+                    "kind": { "type": "string", "description": "Filter Arette results by medium/kind (lowercase, e.g. photo, painting, drawing, poster)." },
+                    "colours": { "type": "array", "items": { "type": "string" }, "description": "Filter Arette results by hex colour codes (e.g. [\"#3F5866\"])." },
+                    "avoid": { "type": "string", "description": "Comma-separated terms to steer Arette results away from (e.g. \"people, text, neon\")." },
                     "look": { "type": "number", "minimum": 0, "maximum": 1 },
                     "variety": { "type": "number", "minimum": 0, "maximum": 1 },
                     "blend": { "type": "number", "minimum": 0, "maximum": 1 },
@@ -434,23 +447,23 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "batch_edit",
-            "description": "Atomically apply multiple create_card, add_image_card, update_card, delete_card and connect_cards operations on one board in a single SQLite transaction. Optional 'ref' on create_card or add_image_card lets later connect_cards/update_card ops refer to the newly created card.",
+            "description": "PREFERRED write tool for 2+ actions: atomically apply up to 500 ops in ONE turn and ONE SQLite transaction. Omit board_id (or pass 'active') for the open board. Supported ops: 'create_card', 'add_image_card' (auto-infers source_type), 'add_images' (bulk parallel import of sources: ['arette:...', ...] or {source, caption?, tags?, ref?} with optional layout='masonry'|'grid'|'row'|'column', columns, gap, origin_x/y, near_card_id, wrap_section:{title,color}, ref), 'update_card', 'delete_card', 'connect_cards', and 'arrange_cards' (resolves ref aliases and '$created' + optional wrap_section and ref).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "board_id": { "type": "string" },
+                    "board_id": { "type": "string", "description": "Board ID, or omit / 'active' for the currently open board." },
                     "operations": {
                         "type": "array",
                         "items": { "type": "object" }
                     }
                 },
-                "required": ["board_id", "operations"],
+                "required": ["operations"],
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "arrange_cards",
-            "description": "Arrange cards cleanly without overlap in a masonry, grid, row, or column layout, optionally wrapping them inside a colored section backdrop.",
+            "description": "Arrange cards cleanly without overlap in a masonry, grid, row, or column layout, optionally wrapping them inside a colored section backdrop. Omit board_id (or pass 'active') for the open board. When combining with card creation or image import, use op='arrange_cards' or op='add_images' inside batch_edit instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -470,7 +483,7 @@ fn tool_definitions() -> Vec<Value> {
                         "additionalProperties": false
                     }
                 },
-                "required": ["board_id", "layout"],
+                "required": ["layout"],
                 "additionalProperties": false
             }
         }),
@@ -605,32 +618,39 @@ fn tool_list_boards(conn: &Connection) -> Result<Value, String> {
     Ok(json!({ "boards": cards }))
 }
 
+fn compact_board_card(card: &Value) -> Value {
+    let mut map = serde_json::Map::new();
+    for key in ["id", "type", "x", "y", "w", "h", "z"] {
+        if let Some(v) = card.get(key) {
+            map.insert(key.into(), v.clone());
+        }
+    }
+    if let Some(pid) = card.get("parentId").and_then(Value::as_str) {
+        if !pid.is_empty() {
+            map.insert("parentId".into(), json!(pid));
+        }
+    }
+    if let Some(tags) = card.get("tags").and_then(Value::as_array) {
+        if !tags.is_empty() {
+            map.insert("tags".into(), Value::Array(tags.clone()));
+        }
+    }
+    if let Some(palette) = card.get("palette").and_then(Value::as_array) {
+        if !palette.is_empty() {
+            map.insert("palette".into(), Value::Array(palette.clone()));
+        }
+    }
+    map.insert("summary".into(), json!(card_summary(card)));
+    Value::Object(map)
+}
+
 fn tool_get_board(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
-    let doc = load_doc(conn, board_id)?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
+    let doc = load_doc(conn, &board_id)?;
     let cards: Vec<Value> = doc
         .get("cards")
         .and_then(Value::as_array)
-        .map(|cards| {
-            cards
-                .iter()
-                .map(|card| {
-                    json!({
-                        "id": card.get("id"),
-                        "type": card.get("type"),
-                        "x": card.get("x"),
-                        "y": card.get("y"),
-                        "w": card.get("w"),
-                        "h": card.get("h"),
-                        "parentId": card.get("parentId"),
-                        "z": card.get("z"),
-                        "tags": card.get("tags").cloned().unwrap_or_else(|| json!([])),
-                        "palette": card.get("palette").cloned().unwrap_or_else(|| json!([])),
-                        "summary": card_summary(card),
-                    })
-                })
-                .collect()
-        })
+        .map(|cards| cards.iter().map(compact_board_card).collect())
         .unwrap_or_default();
     Ok(json!({
         "id": doc.get("id"),
@@ -648,8 +668,8 @@ fn tool_get_board(conn: &Connection, args: &Value) -> Result<Value, String> {
 }
 
 fn tool_get_board_json(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
-    load_doc(conn, board_id)
+    let board_id = resolve_board_id(conn, args, "board_id")?;
+    load_doc(conn, &board_id)
 }
 
 fn tool_view_board(
@@ -657,7 +677,7 @@ fn tool_view_board(
     assets_dir: &Path,
     args: &Value,
 ) -> Result<ToolResponse, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let mode_str = args
         .get("mode")
         .and_then(Value::as_str)
@@ -672,24 +692,74 @@ fn tool_view_board(
         .and_then(Value::as_u64)
         .unwrap_or(1280)
         .clamp(480, 1800) as u32;
-    let doc = load_doc(conn, board_id)?;
-    let (image, legend) = vision::render_board_overview(&doc, assets_dir, mode, max_width)?;
-    let data = json!({
-        "boardId": doc.get("id"),
-        "title": doc.get("title"),
-        "mode": mode_str,
-        "imageWidth": image.width,
-        "imageHeight": image.height,
-        "shownCount": legend.len(),
-        "legend": legend,
-    });
-    Ok(ToolResponse::WithImage { image, data })
+    let doc = load_doc(conn, &board_id)?;
+    let total_cards = doc
+        .get("cards")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let connection_count = doc
+        .get("connections")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+
+    let render_doc = if let Some(filter_ids) = args.get("card_ids").and_then(Value::as_array) {
+        let wanted: Vec<&str> = filter_ids.iter().filter_map(Value::as_str).collect();
+        if !wanted.is_empty() {
+            let mut filtered = doc.clone();
+            if let Some(cards) = doc.get("cards").and_then(Value::as_array) {
+                let mut subset: Vec<Value> = Vec::with_capacity(wanted.len());
+                for id in wanted {
+                    if let Some(found) = cards
+                        .iter()
+                        .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+                    {
+                        subset.push(found.clone());
+                    }
+                }
+                filtered["cards"] = Value::Array(subset);
+            }
+            filtered
+        } else {
+            doc.clone()
+        }
+    } else {
+        doc.clone()
+    };
+
+    let (image, legend) = vision::render_board_overview(&render_doc, assets_dir, mode, max_width)?;
+    let mut data_map = serde_json::Map::new();
+    data_map.insert("boardId".into(), json!(board_id));
+    if let Some(title) = doc.get("title") {
+        data_map.insert("title".into(), title.clone());
+    }
+    data_map.insert("mode".into(), json!(mode_str));
+    data_map.insert("imageWidth".into(), json!(image.width));
+    data_map.insert("imageHeight".into(), json!(image.height));
+    data_map.insert("shownCount".into(), json!(legend.len()));
+    if total_cards != legend.len() {
+        data_map.insert("totalCards".into(), json!(total_cards));
+    }
+    if connection_count > 0 {
+        data_map.insert("connectionCount".into(), json!(connection_count));
+    }
+    if let Ok(ctx) = references::get_active_context(conn) {
+        if ctx.board_id.as_deref() == Some(board_id.as_str()) && !ctx.selected_card_ids.is_empty() {
+            data_map.insert("selectedCardIds".into(), json!(ctx.selected_card_ids));
+        }
+    }
+    data_map.insert("legend".into(), json!(legend));
+    Ok(ToolResponse::WithImage {
+        image,
+        data: Value::Object(data_map),
+    })
 }
 
 fn tool_get_card(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let card_id = required_str(args, "card_id")?;
-    let doc = load_doc(conn, board_id)?;
+    let doc = load_doc(conn, &board_id)?;
     find_card(&doc, card_id)
         .cloned()
         .ok_or_else(|| format!("card not found: {card_id}"))
@@ -700,14 +770,14 @@ fn tool_get_card_image(
     assets_dir: &Path,
     args: &Value,
 ) -> Result<ToolResponse, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let card_id = required_str(args, "card_id")?;
     let max_px = args
         .get("max_px")
         .and_then(Value::as_u64)
         .unwrap_or(1024)
         .clamp(64, 2048) as u32;
-    let doc = load_doc(conn, board_id)?;
+    let doc = load_doc(conn, &board_id)?;
     let card = find_card(&doc, card_id).ok_or_else(|| format!("card not found: {card_id}"))?;
     let src = card
         .get("src")
@@ -750,31 +820,20 @@ fn tool_get_card_image(
     Ok(ToolResponse::WithImage { image, data })
 }
 
-fn build_image_card_value(
-    conn: &Connection,
-    assets_dir: &Path,
+fn build_image_card_from_imported(
     doc: &Value,
     args: &Value,
-) -> Result<(Value, references::ImportedImage), String> {
-    let source_type = required_str(args, "source_type")?;
-    let source = required_str(args, "source")?;
-    let filename = optional_str(args, "filename");
-
-    let imported = references::import_image_to_assets(
-        conn,
-        assets_dir,
-        source_type,
-        source,
-        filename.as_deref(),
-    )?;
-
+    imported: &references::ImportedImage,
+) -> Value {
     let width = args
         .get("width")
         .and_then(Value::as_f64)
         .unwrap_or(280.0)
         .clamp(120.0, 1600.0);
     let aspect = imported.analysis.aspect.max(0.15);
-    let height = (width / aspect).round().max(70.0) + 24.0;
+    let caption = optional_str(args, "caption").unwrap_or_default();
+    let caption_extra = if caption.trim().is_empty() { 0.0 } else { 24.0 };
+    let height = (width / aspect).round().max(70.0) + caption_extra;
 
     let (x, y) = if args.get("x").and_then(Value::as_f64).is_some()
         || args.get("y").and_then(Value::as_f64).is_some()
@@ -825,7 +884,7 @@ fn build_image_card_value(
         "order": order,
         "src": imported.path,
         "aspect": imported.analysis.aspect,
-        "caption": optional_str(args, "caption").unwrap_or_default(),
+        "caption": caption,
         "palette": imported.analysis.palette,
         "moodTags": imported.analysis.mood_tags,
     });
@@ -856,6 +915,27 @@ fn build_image_card_value(
             }
         }
     }
+    card
+}
+
+fn build_image_card_value(
+    conn: &Connection,
+    assets_dir: &Path,
+    doc: &Value,
+    args: &Value,
+) -> Result<(Value, references::ImportedImage), String> {
+    let source = required_str(args, "source")?;
+    let source_type = infer_source_type(source, args.get("source_type").and_then(Value::as_str));
+    let filename = optional_str(args, "filename");
+
+    let imported = references::import_image_to_assets(
+        conn,
+        assets_dir,
+        source_type,
+        source,
+        filename.as_deref(),
+    )?;
+    let card = build_image_card_from_imported(doc, args, &imported);
     Ok((card, imported))
 }
 
@@ -864,8 +944,8 @@ fn tool_add_image_card(
     assets_dir: &Path,
     args: &Value,
 ) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
-    let mut doc = load_doc(conn, board_id)?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
+    let mut doc = load_doc(conn, &board_id)?;
     let (card, imported) = build_image_card_value(conn, assets_dir, &doc, args)?;
     let cards = doc
         .get_mut("cards")
@@ -887,21 +967,24 @@ fn tool_add_image_card(
     }))
 }
 
-fn tool_search_references(
+fn default_reference_source(conn: &Connection, has_visual_seed: bool) -> Option<String> {
+    let cfg = references::get_arette_config(conn);
+    if cfg.token_configured || cfg.url != "http://127.0.0.1:8790" {
+        return Some("arette".to_string());
+    }
+    has_visual_seed.then(|| "similar".to_string())
+}
+
+fn build_reference_query(
     conn: &Connection,
-    assets_dir: &Path,
     args: &Value,
-) -> Result<ToolResponse, String> {
+    default_limit: usize,
+) -> references::ReferenceQuery {
     let limit = args
         .get("limit")
         .and_then(Value::as_u64)
-        .unwrap_or(12)
+        .unwrap_or(default_limit as u64)
         .clamp(1, 24) as usize;
-    let include_sheet = args
-        .get("include_contact_sheet")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-
     let seed_card_ids: Vec<String> = args
         .get("similar_to_card_ids")
         .and_then(Value::as_array)
@@ -912,21 +995,32 @@ fn tool_search_references(
                 .collect()
         })
         .unwrap_or_default();
-
-    let has_visual_seed = args.get("similar_to_board_id").is_some()
+    let seed_board_id = optional_board_id(conn, args, "similar_to_board_id");
+    let has_visual_seed = seed_board_id.is_some()
         || args.get("similar_to_card_id").is_some()
         || !seed_card_ids.is_empty()
         || args.get("arena_block_id").is_some();
 
-    let req = references::ReferenceQuery {
+    references::ReferenceQuery {
         query: optional_str(args, "query"),
         source: optional_str(args, "source")
-            .or_else(|| has_visual_seed.then(|| "similar".to_string())),
-        seed_board_id: optional_str(args, "similar_to_board_id"),
+            .or_else(|| default_reference_source(conn, has_visual_seed)),
+        seed_board_id,
         seed_card_id: optional_str(args, "similar_to_card_id"),
         seed_card_ids,
         arena_block_id: args.get("arena_block_id").and_then(Value::as_u64),
         arena_channel_slug: optional_str(args, "arena_channel_slug"),
+        kind: optional_str(args, "kind"),
+        colours: args
+            .get("colours")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default(),
         avoid: optional_str(args, "avoid"),
         look: args.get("look").and_then(Value::as_f64).map(|v| v as f32),
         variety: args.get("variety").and_then(Value::as_f64).map(|v| v as f32),
@@ -944,63 +1038,257 @@ fn tool_search_references(
         wait: args.get("wait").and_then(Value::as_u64).map(|v| v as u32),
         limit: Some(limit),
         ..Default::default()
-    };
+    }
+}
 
+fn compact_reference_item(
+    index: usize,
+    item: &references::ReferenceItem,
+    group: Option<&str>,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("index".into(), json!(index));
+    if let Some(g) = group.filter(|s| !s.is_empty()) {
+        map.insert("group".into(), json!(g));
+    }
+    map.insert("id".into(), json!(item.id));
+    map.insert("source".into(), json!(item.source));
+    if !item.title.trim().is_empty() {
+        map.insert("title".into(), json!(item.title));
+    }
+    // For Arette items, `id` ("arette:...") imports full-res directly; omit redundant URL to save tokens.
+    if item.source != "arette" && !item.image_url.trim().is_empty() {
+        map.insert("imageUrl".into(), json!(item.image_url));
+    }
+    if let Some(ref url) = item.source_url {
+        if !url.trim().is_empty() {
+            map.insert("sourceUrl".into(), json!(url));
+        }
+    }
+    if let Some(ref creator) = item.creator {
+        if !creator.trim().is_empty() {
+            map.insert("creator".into(), json!(creator));
+        }
+    }
+    if let Some(w) = item.width {
+        map.insert("width".into(), json!(w));
+    }
+    if let Some(h) = item.height {
+        map.insert("height".into(), json!(h));
+    }
+    if let Some(aspect) = item.aspect {
+        map.insert("aspect".into(), json!(aspect));
+    }
+    if let Some(sim) = item.similarity {
+        map.insert("similarity".into(), json!(sim));
+    }
+    if let Some(bid) = item.arena_block_id {
+        map.insert("arenaBlockId".into(), json!(bid));
+    }
+    if let Some(ref slug) = item.arena_channel_slug {
+        map.insert("arenaChannelSlug".into(), json!(slug));
+    }
+    if let Some(ref ch) = item.arena_channel_title {
+        map.insert("arenaChannelTitle".into(), json!(ch));
+    }
+    if !item.tags.is_empty() {
+        map.insert("tags".into(), json!(item.tags));
+    }
+    if let Some(ref acc) = item.accent_color {
+        map.insert("accentColor".into(), json!(acc));
+    }
+    if !item.colours.is_empty() {
+        map.insert("colours".into(), json!(item.colours));
+    }
+    if let Some(ref lp) = item.local_path {
+        map.insert("localPath".into(), json!(lp));
+    }
+    Value::Object(map)
+}
+
+type SheetTile = (usize, Option<image::DynamicImage>, Option<String>);
+
+fn load_thumbs_parallel(
+    items: &[references::ReferenceItem],
+    assets_dir: &Path,
+    ref_folders: &[String],
+) -> Result<Vec<SheetTile>, String> {
+    let client = references::build_http_client(8)?;
+    let mut allowed_roots = vec![assets_dir.to_path_buf()];
+    for folder in ref_folders {
+        allowed_roots.push(PathBuf::from(folder));
+    }
+    let workers = items.len().clamp(1, 6);
+    let chunk_size = items.len().div_ceil(workers);
+    let mut indexed_results: Vec<(usize, Option<image::DynamicImage>, Option<String>)> =
+        Vec::with_capacity(items.len());
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (chunk_idx, chunk) in items.chunks(chunk_size).enumerate() {
+            let start = chunk_idx * chunk_size;
+            let client_ref = &client;
+            let roots_ref = &allowed_roots;
+            handles.push(scope.spawn(move || {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, item)| {
+                        let thumb = references::load_reference_thumbnail(client_ref, item, roots_ref);
+                        (start + offset + 1, thumb, item.accent_color.clone())
+                    })
+                    .collect::<Vec<_>>()
+            }));
+        }
+        for handle in handles {
+            if let Ok(mut part) = handle.join() {
+                indexed_results.append(&mut part);
+            }
+        }
+    });
+    indexed_results.sort_by_key(|(idx, _, _)| *idx);
+    Ok(indexed_results)
+}
+
+fn tool_search_references(
+    conn: &Connection,
+    root: &Path,
+    assets_dir: &Path,
+    args: &Value,
+) -> Result<ToolResponse, String> {
+    let include_sheet = args
+        .get("include_contact_sheet")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    // Batched multi-query path: run up to 6 searches in parallel and return ONE combined sheet.
+    if let Some(searches) = args.get("searches").and_then(Value::as_array) {
+        if searches.is_empty() {
+            return Err("searches array must not be empty".into());
+        }
+        if searches.len() > 6 {
+            return Err("search_references supports at most 6 batched searches per call".into());
+        }
+        let default_sub_limit = (24 / searches.len()).clamp(4, 8);
+        let prepared: Vec<(String, references::ReferenceQuery)> = searches
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let label = entry
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .or_else(|| entry.get("query").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("group_{}", idx + 1));
+                (label, build_reference_query(conn, entry, default_sub_limit))
+            })
+            .collect();
+
+        let sub_results: Vec<(String, Result<references::ReferenceSearchResult, String>)> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = prepared
+                    .into_iter()
+                    .map(|(label, req)| {
+                        scope.spawn(move || {
+                            let res = open_worker_conn(root).and_then(|worker_conn| {
+                                references::search_references(&worker_conn, assets_dir, &req)
+                            });
+                            (label, res)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| ("error".into(), Err("search worker panicked".into())))
+                    })
+                    .collect()
+            });
+
+        let mut all_items: Vec<references::ReferenceItem> = Vec::new();
+        let mut numbered: Vec<Value> = Vec::new();
+        let mut groups: Vec<Value> = Vec::new();
+        for (label, res) in sub_results {
+            match res {
+                Ok(found) => {
+                    let start_index = numbered.len() + 1;
+                    let count = found.items.len();
+                    for item in found.items {
+                        let idx = numbered.len() + 1;
+                        numbered.push(compact_reference_item(idx, &item, Some(&label)));
+                        all_items.push(item);
+                    }
+                    let mut g = serde_json::Map::new();
+                    g.insert("label".into(), json!(label));
+                    if !found.effective_query.is_empty() {
+                        g.insert("query".into(), json!(found.effective_query));
+                    }
+                    g.insert("count".into(), json!(count));
+                    if count > 0 {
+                        g.insert("startIndex".into(), json!(start_index));
+                        g.insert("endIndex".into(), json!(start_index + count - 1));
+                    }
+                    if !found.warnings.is_empty() {
+                        g.insert("warnings".into(), json!(found.warnings));
+                    }
+                    groups.push(Value::Object(g));
+                }
+                Err(err) => {
+                    groups.push(json!({ "label": label, "count": 0, "error": err }));
+                }
+            }
+        }
+
+        let payload = json!({
+            "groups": groups,
+            "count": numbered.len(),
+            "items": numbered,
+        });
+        if include_sheet && !all_items.is_empty() {
+            let folders = references::list_reference_folders(conn).unwrap_or_default();
+            let tiles = load_thumbs_parallel(&all_items, assets_dir, &folders)?;
+            let sheet = vision::render_reference_contact_sheet(&tiles, 1200)?;
+            return Ok(ToolResponse::WithImage {
+                image: sheet,
+                data: payload,
+            });
+        }
+        return Ok(ToolResponse::Json(payload));
+    }
+
+    let req = build_reference_query(conn, args, 12);
     let result = references::search_references(conn, assets_dir, &req)?;
     let numbered: Vec<Value> = result
         .items
         .iter()
         .enumerate()
-        .map(|(i, item)| {
-            json!({
-                "index": i + 1,
-                "id": item.id,
-                "source": item.source,
-                "title": item.title,
-                "imageUrl": item.image_url,
-                "sourceUrl": item.source_url,
-                "creator": item.creator,
-                "width": item.width,
-                "height": item.height,
-                "aspect": item.aspect,
-                "similarity": item.similarity,
-                "arenaBlockId": item.arena_block_id,
-                "arenaChannelSlug": item.arena_channel_slug,
-                "arenaChannelTitle": item.arena_channel_title,
-                "tags": item.tags,
-                "accentColor": item.accent_color,
-                "localPath": item.local_path,
-            })
-        })
+        .map(|(i, item)| compact_reference_item(i + 1, item, None))
         .collect();
 
-    let payload = json!({
-        "effectiveQuery": result.effective_query,
-        "sourcesUsed": result.sources_used,
-        "warnings": result.warnings,
-        "seedCount": result.seed_count,
-        "seedPalette": result.seed_analysis.as_ref().map(|a| &a.palette),
-        "seedMoodTags": result.seed_analysis.as_ref().map(|a| &a.mood_tags),
-        "count": numbered.len(),
-        "items": numbered,
-    });
+    let mut payload_map = serde_json::Map::new();
+    payload_map.insert("effectiveQuery".into(), json!(result.effective_query));
+    payload_map.insert("sourcesUsed".into(), json!(result.sources_used));
+    if !result.warnings.is_empty() {
+        payload_map.insert("warnings".into(), json!(result.warnings));
+    }
+    payload_map.insert("seedCount".into(), json!(result.seed_count));
+    if let Some(ref analysis) = result.seed_analysis {
+        if !analysis.palette.is_empty() {
+            payload_map.insert("seedPalette".into(), json!(analysis.palette));
+        }
+        if !analysis.mood_tags.is_empty() {
+            payload_map.insert("seedMoodTags".into(), json!(analysis.mood_tags));
+        }
+    }
+    payload_map.insert("count".into(), json!(numbered.len()));
+    payload_map.insert("items".into(), Value::Array(numbered));
+    let payload = Value::Object(payload_map);
 
     if include_sheet && !result.items.is_empty() {
-        let client = references::build_http_client(8)?;
         let folders = references::list_reference_folders(conn).unwrap_or_default();
-        let mut allowed_roots = vec![assets_dir.to_path_buf()];
-        for folder in folders {
-            allowed_roots.push(PathBuf::from(folder));
-        }
-        let tiles: Vec<(usize, Option<image::DynamicImage>, Option<String>)> = result
-            .items
-            .iter()
-            .enumerate()
-            .map(|(idx, item)| {
-                let thumb = references::load_reference_thumbnail(&client, item, &allowed_roots);
-                (idx + 1, thumb, item.accent_color.clone())
-            })
-            .collect();
+        let tiles = load_thumbs_parallel(&result.items, assets_dir, &folders)?;
         let sheet = vision::render_reference_contact_sheet(&tiles, 1080)?;
         return Ok(ToolResponse::WithImage {
             image: sheet,
@@ -1118,12 +1406,12 @@ fn tool_delete_board(conn: &Connection, args: &Value) -> Result<Value, String> {
 }
 
 fn tool_create_card(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let card_type = required_str(args, "type")?;
     if !CARD_TYPES.contains(&card_type) {
         return Err(format!("unsupported card type: {card_type}"));
     }
-    let mut doc = load_doc(conn, board_id)?;
+    let mut doc = load_doc(conn, &board_id)?;
     let mut card = new_card(&doc, card_type, args)?;
     if let Some(fields) = args.get("fields").and_then(Value::as_object) {
         for (key, value) in fields {
@@ -1143,13 +1431,13 @@ fn tool_create_card(conn: &Connection, args: &Value) -> Result<Value, String> {
 }
 
 fn tool_update_card(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let card_id = required_str(args, "card_id")?;
     let fields = args
         .get("fields")
         .and_then(Value::as_object)
         .ok_or("fields object required")?;
-    let mut doc = load_doc(conn, board_id)?;
+    let mut doc = load_doc(conn, &board_id)?;
     let card =
         find_card_mut(&mut doc, card_id).ok_or_else(|| format!("card not found: {card_id}"))?;
     for (key, value) in fields {
@@ -1205,16 +1493,238 @@ fn delete_card_in_doc(doc: &mut Value, card_id: &str) -> Result<(), String> {
 }
 
 fn tool_delete_card(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let card_id = required_str(args, "card_id")?;
-    let mut doc = load_doc(conn, board_id)?;
+    let mut doc = load_doc(conn, &board_id)?;
     delete_card_in_doc(&mut doc, card_id)?;
     save_doc(conn, &mut doc)?;
     Ok(json!({ "board_id": board_id, "card_id": card_id, "deleted": true }))
 }
 
-fn tool_batch_edit(conn: &Connection, assets_dir: &Path, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+struct ArrangeOutcome {
+    arranged: usize,
+    bounds: Value,
+    section_id: Option<String>,
+}
+
+fn apply_arrange_cards_in_doc(
+    doc: &mut Value,
+    args: &Value,
+    explicit_ids: Option<Vec<String>>,
+    ref_map: Option<&HashMap<String, String>>,
+    created_so_far: Option<&[String]>,
+) -> Result<ArrangeOutcome, String> {
+    let layout = required_str(args, "layout")?;
+    let gap = args
+        .get("gap")
+        .and_then(Value::as_f64)
+        .unwrap_or(20.0)
+        .clamp(0.0, 200.0);
+
+    let target_ids: Vec<String> = if let Some(ids) = explicit_ids {
+        ids
+    } else if let Some(arr) = args.get("card_ids").and_then(Value::as_array) {
+        let mut out = Vec::new();
+        for raw in arr.iter().filter_map(Value::as_str) {
+            if raw == "$created" {
+                if let Some(created) = created_so_far {
+                    for cid in created {
+                        let is_section = find_card(doc, cid)
+                            .and_then(|c| c.get("type"))
+                            .and_then(Value::as_str)
+                            == Some("section");
+                        if !is_section && !out.contains(cid) {
+                            out.push(cid.clone());
+                        }
+                    }
+                }
+            } else {
+                let resolved = ref_map
+                    .and_then(|m| m.get(raw))
+                    .cloned()
+                    .unwrap_or_else(|| raw.to_string());
+                if !out.contains(&resolved) {
+                    out.push(resolved);
+                }
+            }
+        }
+        out
+    } else {
+        doc.get("cards")
+            .and_then(Value::as_array)
+            .map(|cards| {
+                cards
+                    .iter()
+                    .filter(|c| {
+                        let t = c.get("type").and_then(Value::as_str).unwrap_or("");
+                        let has_parent = c
+                            .get("parentId")
+                            .and_then(Value::as_str)
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false);
+                        t != "section" && !has_parent
+                    })
+                    .filter_map(|c| c.get("id").and_then(Value::as_str).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    if target_ids.is_empty() {
+        return Err("no cards to arrange".into());
+    }
+
+    let mut metrics: Vec<(String, f64, f64, f64, f64)> = Vec::new();
+    for id in &target_ids {
+        let card = find_card(doc, id).ok_or_else(|| format!("card not found: {id}"))?;
+        let x = card.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+        let y = card.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+        let w = card
+            .get("w")
+            .and_then(Value::as_f64)
+            .unwrap_or(260.0)
+            .max(80.0);
+        let h = card
+            .get("h")
+            .and_then(Value::as_f64)
+            .unwrap_or(180.0)
+            .max(44.0);
+        metrics.push((id.clone(), x, y, w, h));
+    }
+
+    let origin_x = args
+        .get("origin_x")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| metrics.iter().map(|m| m.1).fold(f64::INFINITY, f64::min));
+    let origin_y = args
+        .get("origin_y")
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| metrics.iter().map(|m| m.2).fold(f64::INFINITY, f64::min));
+
+    let cols = args
+        .get("columns")
+        .and_then(Value::as_u64)
+        .unwrap_or(match metrics.len() {
+            1..=2 => metrics.len() as u64,
+            3..=6 => 3,
+            _ => 4,
+        })
+        .clamp(1, 12) as usize;
+
+    let mut placements: Vec<(String, f64, f64, f64, f64)> = Vec::with_capacity(metrics.len());
+    match layout {
+        "masonry" => {
+            let col_w = metrics
+                .iter()
+                .map(|m| m.3)
+                .fold(0.0f64, f64::max)
+                .max(160.0);
+            let mut col_y = vec![origin_y; cols];
+            for (id, _, _, w, h) in &metrics {
+                let (best_col, &y) = col_y
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| a.1.total_cmp(b.1))
+                    .unwrap_or((0, &origin_y));
+                let x = origin_x + (best_col as f64) * (col_w + gap);
+                placements.push((id.clone(), x.round(), y.round(), *w, *h));
+                col_y[best_col] = y + h + gap;
+            }
+        }
+        "grid" => {
+            let col_w = metrics
+                .iter()
+                .map(|m| m.3)
+                .fold(0.0f64, f64::max)
+                .max(160.0);
+            let mut row_y = origin_y;
+            for chunk in metrics.chunks(cols) {
+                let row_h = chunk.iter().map(|m| m.4).fold(0.0f64, f64::max);
+                for (col_idx, (id, _, _, w, h)) in chunk.iter().enumerate() {
+                    let x = origin_x + (col_idx as f64) * (col_w + gap);
+                    placements.push((id.clone(), x.round(), row_y.round(), *w, *h));
+                }
+                row_y += row_h + gap;
+            }
+        }
+        "row" => {
+            let mut cursor_x = origin_x;
+            for (id, _, _, w, h) in &metrics {
+                placements.push((id.clone(), cursor_x.round(), origin_y.round(), *w, *h));
+                cursor_x += w + gap;
+            }
+        }
+        "column" => {
+            let mut cursor_y = origin_y;
+            for (id, _, _, w, h) in &metrics {
+                placements.push((id.clone(), origin_x.round(), cursor_y.round(), *w, *h));
+                cursor_y += h + gap;
+            }
+        }
+        other => return Err(format!("unsupported layout: {other}")),
+    }
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (id, x, y, w, h) in &placements {
+        if let Some(card) = find_card_mut(doc, id) {
+            card["x"] = json!(*x);
+            card["y"] = json!(*y);
+            card["parentId"] = Value::Null;
+        }
+        min_x = min_x.min(*x);
+        min_y = min_y.min(*y);
+        max_x = max_x.max(*x + *w);
+        max_y = max_y.max(*y + *h);
+    }
+
+    let mut section_id = None;
+    if let Some(wrap) = args.get("wrap_section").and_then(Value::as_object) {
+        let pad = 24.0;
+        let header = 48.0;
+        let title = wrap
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Section");
+        let color = wrap
+            .get("color")
+            .and_then(Value::as_str)
+            .unwrap_or("#DDEBF7");
+        let sec = json!({
+            "id": format!("section_{}", uuid::Uuid::new_v4().simple()),
+            "type": "section",
+            "x": (min_x - pad).round(),
+            "y": (min_y - header).round(),
+            "w": ((max_x - min_x) + pad * 2.0).max(260.0).round(),
+            "h": ((max_y - min_y) + header + pad).max(160.0).round(),
+            "z": 1.0,
+            "parentId": Value::Null,
+            "order": 0,
+            "title": title,
+            "sectionColor": color,
+        });
+        section_id = sec.get("id").and_then(Value::as_str).map(String::from);
+        if let Some(cards) = doc.get_mut("cards").and_then(Value::as_array_mut) {
+            cards.push(sec);
+        }
+    }
+
+    Ok(ArrangeOutcome {
+        arranged: placements.len(),
+        bounds: json!({ "x": min_x, "y": min_y, "w": max_x - min_x, "h": max_y - min_y }),
+        section_id,
+    })
+}
+
+fn tool_batch_edit(
+    conn: &Connection,
+    root: &Path,
+    assets_dir: &Path,
+    args: &Value,
+) -> Result<Value, String> {
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let operations = args
         .get("operations")
         .and_then(Value::as_array)
@@ -1222,15 +1732,16 @@ fn tool_batch_edit(conn: &Connection, assets_dir: &Path, args: &Value) -> Result
     if operations.is_empty() {
         return Err("operations array must not be empty".into());
     }
-    if operations.len() > 200 {
-        return Err("batch_edit supports at most 200 operations per call".into());
+    if operations.len() > 500 {
+        return Err("batch_edit supports at most 500 operations per call".into());
     }
 
-    let mut doc = load_doc(conn, board_id)?;
+    let mut doc = load_doc(conn, &board_id)?;
     let mut ref_map: HashMap<String, String> = HashMap::new();
     let mut created_ids: Vec<String> = Vec::new();
     let mut updated_ids: Vec<String> = Vec::new();
     let mut deleted_ids: Vec<String> = Vec::new();
+    let mut section_ids: Vec<String> = Vec::new();
     let mut connections_added = 0usize;
 
     let resolve_id = |raw: &str, map: &HashMap<String, String>| -> String {
@@ -1268,6 +1779,174 @@ fn tool_batch_edit(conn: &Connection, assets_dir: &Path, args: &Value) -> Result
                     .ok_or("board has no cards array")?;
                 cards.push(card);
                 created_ids.push(new_id);
+            }
+            "add_images" => {
+                let sources = op
+                    .get("sources")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| format!("operation #{idx}: add_images requires 'sources' array"))?;
+                if sources.is_empty() {
+                    return Err(format!("operation #{idx}: sources array must not be empty"));
+                }
+                if sources.len() > 60 {
+                    return Err(format!("operation #{idx}: add_images supports at most 60 sources per op"));
+                }
+                let default_width = op.get("width").and_then(Value::as_f64);
+                let default_tags = op.get("tags").cloned();
+                let default_parent = op
+                    .get("parent_id")
+                    .and_then(Value::as_str)
+                    .map(|p| resolve_id(p, &ref_map));
+                let default_near = op
+                    .get("near_card_id")
+                    .and_then(Value::as_str)
+                    .map(|n| resolve_id(n, &ref_map));
+
+                // Prepare normalized specs so network/disk imports can run in parallel.
+                let mut specs: Vec<(usize, String, String, Option<String>, Value)> =
+                    Vec::with_capacity(sources.len());
+                for (s_idx, entry) in sources.iter().enumerate() {
+                    let mut item_args = if let Some(s) = entry.as_str() {
+                        json!({ "source": s })
+                    } else if entry.is_object() {
+                        entry.clone()
+                    } else {
+                        return Err(format!(
+                            "operation #{idx} source #{s_idx}: expected string or object"
+                        ));
+                    };
+                    let src = item_args
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("operation #{idx} source #{s_idx}: missing source"))?
+                        .to_string();
+                    let st = infer_source_type(
+                        &src,
+                        item_args.get("source_type").and_then(Value::as_str),
+                    )
+                    .to_string();
+                    let fname = optional_str(&item_args, "filename");
+                    if item_args.get("width").is_none() {
+                        if let Some(w) = default_width {
+                            item_args["width"] = json!(w);
+                        }
+                    }
+                    if item_args.get("tags").is_none() {
+                        if let Some(ref tags) = default_tags {
+                            item_args["tags"] = tags.clone();
+                        }
+                    }
+                    if item_args.get("parent_id").is_none() {
+                        if let Some(ref pid) = default_parent {
+                            item_args["parent_id"] = json!(pid);
+                        }
+                    } else if let Some(pid) = item_args.get("parent_id").and_then(Value::as_str) {
+                        item_args["parent_id"] = json!(resolve_id(pid, &ref_map));
+                    }
+                    if item_args.get("near_card_id").is_none() {
+                        if let Some(ref nid) = default_near {
+                            item_args["near_card_id"] = json!(nid);
+                        }
+                    }
+                    specs.push((s_idx, st, src, fname, item_args));
+                }
+
+                // Import images concurrently across up to 6 worker threads.
+                let workers = specs.len().clamp(1, 6);
+                let chunk_size = specs.len().div_ceil(workers);
+                let mut imported_list: Vec<(usize, Result<references::ImportedImage, String>, Value)> =
+                    Vec::with_capacity(specs.len());
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::new();
+                    for chunk in specs.chunks(chunk_size) {
+                        let owned_chunk = chunk.to_vec();
+                        handles.push(scope.spawn(move || {
+                            let worker_conn = open_worker_conn(root);
+                            owned_chunk
+                                .into_iter()
+                                .map(|(s_idx, st, src, fname, item_args)| {
+                                    let res = match &worker_conn {
+                                        Ok(c) => references::import_image_to_assets(
+                                            c,
+                                            assets_dir,
+                                            &st,
+                                            &src,
+                                            fname.as_deref(),
+                                        ),
+                                        Err(e) => Err(e.clone()),
+                                    };
+                                    (s_idx, res, item_args)
+                                })
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    for handle in handles {
+                        if let Ok(mut part) = handle.join() {
+                            imported_list.append(&mut part);
+                        }
+                    }
+                });
+                imported_list.sort_by_key(|(s_idx, _, _)| *s_idx);
+
+                // Compute a non-overlapping block origin before adding these images if layout is requested.
+                let want_layout = op.get("layout").and_then(Value::as_str).is_some();
+                let auto_origin = if want_layout
+                    && op.get("origin_x").and_then(Value::as_f64).is_none()
+                    && op.get("origin_y").and_then(Value::as_f64).is_none()
+                {
+                    let (fx, fy) = free_spot_near(
+                        &doc,
+                        default_near.as_deref(),
+                        default_width.unwrap_or(280.0),
+                        240.0,
+                    );
+                    Some((fx, fy))
+                } else {
+                    None
+                };
+
+                let mut batch_img_ids: Vec<String> = Vec::with_capacity(imported_list.len());
+                for (s_idx, res, item_args) in imported_list {
+                    let imported = res.map_err(|e| format!("operation #{idx} source #{s_idx}: {e}"))?;
+                    let card = build_image_card_from_imported(&doc, &item_args, &imported);
+                    let new_id = card
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if let Some(alias) = item_args.get("ref").and_then(Value::as_str) {
+                        ref_map.insert(alias.to_string(), new_id.clone());
+                    }
+                    let cards = doc
+                        .get_mut("cards")
+                        .and_then(Value::as_array_mut)
+                        .ok_or("board has no cards array")?;
+                    cards.push(card);
+                    created_ids.push(new_id.clone());
+                    batch_img_ids.push(new_id);
+                }
+
+                if want_layout {
+                    let mut arrange_args = op.clone();
+                    if let Some((ox, oy)) = auto_origin {
+                        arrange_args["origin_x"] = json!(ox);
+                        arrange_args["origin_y"] = json!(oy);
+                    }
+                    let outcome = apply_arrange_cards_in_doc(
+                        &mut doc,
+                        &arrange_args,
+                        Some(batch_img_ids),
+                        Some(&ref_map),
+                        Some(&created_ids),
+                    )
+                    .map_err(|e| format!("operation #{idx}: {e}"))?;
+                    if let Some(sec_id) = outcome.section_id {
+                        if let Some(alias) = op.get("ref").and_then(Value::as_str) {
+                            ref_map.insert(alias.to_string(), sec_id.clone());
+                        }
+                        section_ids.push(sec_id);
+                    }
+                }
             }
             "create_card" => {
                 let card_type = op
@@ -1360,203 +2039,65 @@ fn tool_batch_edit(conn: &Connection, assets_dir: &Path, args: &Value) -> Result
                     connections_added += 1;
                 }
             }
+            "arrange_cards" => {
+                let outcome = apply_arrange_cards_in_doc(
+                    &mut doc,
+                    op,
+                    None,
+                    Some(&ref_map),
+                    Some(&created_ids),
+                )
+                .map_err(|e| format!("operation #{idx}: {e}"))?;
+                if let Some(sec_id) = outcome.section_id {
+                    if let Some(alias) = op.get("ref").and_then(Value::as_str) {
+                        ref_map.insert(alias.to_string(), sec_id.clone());
+                    }
+                    section_ids.push(sec_id);
+                }
+            }
             other => return Err(format!("operation #{idx}: unsupported op '{other}'")),
         }
     }
 
     save_doc(conn, &mut doc)?;
-    Ok(json!({
-        "boardId": board_id,
-        "applied": operations.len(),
-        "createdIds": created_ids,
-        "updatedIds": updated_ids,
-        "deletedIds": deleted_ids,
-        "connectionsAdded": connections_added,
-    }))
+    let mut out = serde_json::Map::new();
+    out.insert("boardId".into(), json!(board_id));
+    out.insert("applied".into(), json!(operations.len()));
+    out.insert("createdIds".into(), json!(created_ids));
+    if !updated_ids.is_empty() {
+        out.insert("updatedIds".into(), json!(updated_ids));
+    }
+    if !deleted_ids.is_empty() {
+        out.insert("deletedIds".into(), json!(deleted_ids));
+    }
+    if !section_ids.is_empty() {
+        out.insert("sectionIds".into(), json!(section_ids));
+    }
+    out.insert("connectionsAdded".into(), json!(connections_added));
+    Ok(Value::Object(out))
 }
 
 fn tool_arrange_cards(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let layout = required_str(args, "layout")?;
-    let gap = args.get("gap").and_then(Value::as_f64).unwrap_or(20.0).clamp(0.0, 200.0);
-    let mut doc = load_doc(conn, board_id)?;
-
-    let target_ids: Vec<String> = if let Some(arr) = args.get("card_ids").and_then(Value::as_array) {
-        arr.iter()
-            .filter_map(Value::as_str)
-            .map(String::from)
-            .collect()
-    } else {
-        doc.get("cards")
-            .and_then(Value::as_array)
-            .map(|cards| {
-                cards
-                    .iter()
-                    .filter(|c| {
-                        let t = c.get("type").and_then(Value::as_str).unwrap_or("");
-                        let has_parent = c
-                            .get("parentId")
-                            .and_then(Value::as_str)
-                            .map(|s| !s.is_empty())
-                            .unwrap_or(false);
-                        t != "section" && !has_parent
-                    })
-                    .filter_map(|c| c.get("id").and_then(Value::as_str).map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-
-    if target_ids.is_empty() {
-        return Err("no cards to arrange".into());
-    }
-
-    // Read dimensions + initial bounding origin.
-    let mut metrics: Vec<(String, f64, f64, f64, f64)> = Vec::new();
-    for id in &target_ids {
-        let card = find_card(&doc, id).ok_or_else(|| format!("card not found: {id}"))?;
-        let x = card.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-        let y = card.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-        let w = card.get("w").and_then(Value::as_f64).unwrap_or(260.0).max(80.0);
-        let h = card.get("h").and_then(Value::as_f64).unwrap_or(180.0).max(44.0);
-        metrics.push((id.clone(), x, y, w, h));
-    }
-
-    let origin_x = args
-        .get("origin_x")
-        .and_then(Value::as_f64)
-        .unwrap_or_else(|| metrics.iter().map(|m| m.1).fold(f64::INFINITY, f64::min));
-    let origin_y = args
-        .get("origin_y")
-        .and_then(Value::as_f64)
-        .unwrap_or_else(|| metrics.iter().map(|m| m.2).fold(f64::INFINITY, f64::min));
-
-    let cols = args
-        .get("columns")
-        .and_then(Value::as_u64)
-        .unwrap_or(match metrics.len() {
-            1..=2 => metrics.len() as u64,
-            3..=6 => 3,
-            _ => 4,
-        })
-        .clamp(1, 12) as usize;
-
-    let mut placements: Vec<(String, f64, f64, f64, f64)> = Vec::with_capacity(metrics.len());
-    match layout {
-        "masonry" => {
-            let col_w = metrics
-                .iter()
-                .map(|m| m.3)
-                .fold(0.0f64, f64::max)
-                .max(160.0);
-            let mut col_y = vec![origin_y; cols];
-            for (id, _, _, w, h) in &metrics {
-                let (best_col, &y) = col_y
-                    .iter()
-                    .enumerate()
-                    .min_by(|a, b| a.1.total_cmp(b.1))
-                    .unwrap_or((0, &origin_y));
-                let x = origin_x + (best_col as f64) * (col_w + gap);
-                placements.push((id.clone(), x.round(), y.round(), *w, *h));
-                col_y[best_col] = y + h + gap;
-            }
-        }
-        "grid" => {
-            let col_w = metrics
-                .iter()
-                .map(|m| m.3)
-                .fold(0.0f64, f64::max)
-                .max(160.0);
-            let mut row_y = origin_y;
-            for chunk in metrics.chunks(cols) {
-                let row_h = chunk.iter().map(|m| m.4).fold(0.0f64, f64::max);
-                for (col_idx, (id, _, _, w, h)) in chunk.iter().enumerate() {
-                    let x = origin_x + (col_idx as f64) * (col_w + gap);
-                    placements.push((id.clone(), x.round(), row_y.round(), *w, *h));
-                }
-                row_y += row_h + gap;
-            }
-        }
-        "row" => {
-            let mut cursor_x = origin_x;
-            for (id, _, _, w, h) in &metrics {
-                placements.push((id.clone(), cursor_x.round(), origin_y.round(), *w, *h));
-                cursor_x += w + gap;
-            }
-        }
-        "column" => {
-            let mut cursor_y = origin_y;
-            for (id, _, _, w, h) in &metrics {
-                placements.push((id.clone(), origin_x.round(), cursor_y.round(), *w, *h));
-                cursor_y += h + gap;
-            }
-        }
-        other => return Err(format!("unsupported layout: {other}")),
-    }
-
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for (id, x, y, w, h) in &placements {
-        if let Some(card) = find_card_mut(&mut doc, id) {
-            card["x"] = json!(*x);
-            card["y"] = json!(*y);
-            card["parentId"] = Value::Null;
-        }
-        min_x = min_x.min(*x);
-        min_y = min_y.min(*y);
-        max_x = max_x.max(*x + *w);
-        max_y = max_y.max(*y + *h);
-    }
-
-    let mut section_id = None;
-    if let Some(wrap) = args.get("wrap_section").and_then(Value::as_object) {
-        let pad = 24.0;
-        let header = 48.0;
-        let title = wrap
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Section");
-        let color = wrap
-            .get("color")
-            .and_then(Value::as_str)
-            .unwrap_or("#DDEBF7");
-        let sec = json!({
-            "id": format!("section_{}", uuid::Uuid::new_v4().simple()),
-            "type": "section",
-            "x": (min_x - pad).round(),
-            "y": (min_y - header).round(),
-            "w": ((max_x - min_x) + pad * 2.0).max(260.0).round(),
-            "h": ((max_y - min_y) + header + pad).max(160.0).round(),
-            "z": 1.0,
-            "parentId": Value::Null,
-            "order": 0,
-            "title": title,
-            "sectionColor": color,
-        });
-        section_id = sec.get("id").and_then(Value::as_str).map(String::from);
-        if let Some(cards) = doc.get_mut("cards").and_then(Value::as_array_mut) {
-            cards.push(sec);
-        }
-    }
-
+    let mut doc = load_doc(conn, &board_id)?;
+    let outcome = apply_arrange_cards_in_doc(&mut doc, args, None, None, None)?;
     save_doc(conn, &mut doc)?;
     Ok(json!({
         "boardId": board_id,
         "layout": layout,
-        "arranged": placements.len(),
-        "bounds": { "x": min_x, "y": min_y, "w": max_x - min_x, "h": max_y - min_y },
-        "sectionId": section_id,
+        "arranged": outcome.arranged,
+        "bounds": outcome.bounds,
+        "sectionId": outcome.section_id,
     }))
 }
 
 fn tool_add_comment(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let card_id = required_str(args, "card_id")?;
     let text = required_str(args, "text")?;
     let author = optional_str(args, "author").unwrap_or_else(|| "You".to_string());
-    let mut doc = load_doc(conn, board_id)?;
+    let mut doc = load_doc(conn, &board_id)?;
     let card =
         find_card_mut(&mut doc, card_id).ok_or_else(|| format!("card not found: {card_id}"))?;
     if card.get("type").and_then(Value::as_str) != Some("comment") {
@@ -1580,10 +2121,10 @@ fn tool_add_comment(conn: &Connection, args: &Value) -> Result<Value, String> {
 }
 
 fn tool_connect_cards(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let from = required_str(args, "from_card_id")?;
     let to = required_str(args, "to_card_id")?;
-    let mut doc = load_doc(conn, board_id)?;
+    let mut doc = load_doc(conn, &board_id)?;
     if find_card(&doc, from).is_none() || find_card(&doc, to).is_none() {
         return Err("both cards must exist on the board".into());
     }
@@ -1658,13 +2199,13 @@ fn tool_search(conn: &Connection, args: &Value) -> Result<Value, String> {
 }
 
 fn tool_list_comments(conn: &Connection, args: &Value) -> Result<Value, String> {
-    let board_id = required_str(args, "board_id")?;
+    let board_id = resolve_board_id(conn, args, "board_id")?;
     let include_nested = args
         .get("include_nested")
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let metas = list_board_meta(conn)?;
-    let mut board_ids = vec![board_id.to_string()];
+    let mut board_ids = vec![board_id.clone()];
     if include_nested {
         let mut index = 0;
         while index < board_ids.len() {
@@ -1826,6 +2367,51 @@ fn now_ms() -> i64 {
 
 fn board_id() -> String {
     format!("b_{}", uuid::Uuid::new_v4().simple())
+}
+
+fn open_worker_conn(root: &Path) -> Result<Connection, String> {
+    let conn = Connection::open(root.join(DB_FILE)).map_err(|e| e.to_string())?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+fn resolve_board_id(conn: &Connection, args: &Value, key: &str) -> Result<String, String> {
+    if let Some(raw) = args.get(key).and_then(Value::as_str).map(str::trim) {
+        if !raw.is_empty() && !raw.eq_ignore_ascii_case("active") {
+            return Ok(raw.to_string());
+        }
+    }
+    references::get_active_context(conn)?
+        .board_id
+        .ok_or_else(|| "no active board; pass board_id or call list_boards".into())
+}
+
+fn optional_board_id(conn: &Connection, args: &Value, key: &str) -> Option<String> {
+    let raw = args.get(key).and_then(Value::as_str).map(str::trim)?;
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.eq_ignore_ascii_case("active") {
+        return references::get_active_context(conn).ok()?.board_id;
+    }
+    Some(raw.to_string())
+}
+
+fn infer_source_type<'a>(source: &str, explicit: Option<&'a str>) -> &'a str {
+    if let Some(s) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return s;
+    }
+    let trimmed = source.trim();
+    if trimmed.starts_with("arette:") {
+        "arette"
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        "url"
+    } else if trimmed.starts_with("data:") {
+        "base64"
+    } else {
+        "path"
+    }
 }
 
 fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
