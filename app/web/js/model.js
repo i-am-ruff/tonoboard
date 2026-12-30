@@ -66,11 +66,12 @@ export function isAspectLockedCard(card) {
 
 export function cardHeightFor(card) {
   if (card.type === "column") return card.h;
+  const imageCaption = card.type === "image" && card.caption ? 24 : 0;
   if (card.type === "image" && card.imageCrop) {
     const crop = card.imageCrop;
     const ratio = (crop.w / crop.h) * (crop.ratio || 1);
     if (Number.isFinite(ratio) && ratio > 0) {
-      return Math.max(MIN_CARD_H, Math.round(card.w / ratio) + 24);
+      return Math.max(MIN_CARD_H, Math.round(card.w / ratio) + imageCaption);
     }
   }
   if (!isAspectLockedCard(card) && hasCustomHeight(card)) {
@@ -79,7 +80,6 @@ export function cardHeightFor(card) {
   }
   const aspect = card.aspect || CARD_ASPECTS[card.type];
   if (aspect) {
-    const imageCaption = card.type === "image" ? 24 : 0;
     return Math.max(MIN_CARD_H, Math.round(card.w / aspect + imageCaption));
   }
   return Math.max(MIN_CARD_H, card.h || MIN_CARD_H);

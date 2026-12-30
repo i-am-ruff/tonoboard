@@ -2410,6 +2410,7 @@ function onInput(event) {
     card[name] = field.innerText !== undefined && field.tagName !== "INPUT" ? field.innerText : field.value;
     markDirty("save");
     if (card.type === "document" && name === "text") updateWordCount(target, card.text);
+    if (card.type === "image" && name === "caption") syncCardHeight(card);
     if ((card.type === "note" || card.type === "heading") && name === "text") {
       card.html = sanitizeHtml(field.innerHTML);
       syncCardHeight(card);
@@ -2827,6 +2828,15 @@ function onFocusOut(event) {
       }
     }
     markDirty("save");
+  }
+  if (target.matches("input.mn-image-caption")) {
+    const card = cardOfTarget(target);
+    if (card && card.type === "image" && card.caption && !card.caption.trim()) {
+      card.caption = "";
+      target.value = "";
+      syncCardHeight(card);
+      markDirty("save");
+    }
   }
   if (target.matches("input.mn-link-url, input[data-field='url']")) {
     const card = cardOfTarget(target);

@@ -823,7 +823,7 @@ export function applyImageCrop(cardId, crop) {
   if (!card || card.type !== "image" || !card.src) return;
   card.imageCrop = crop;
   const ratio = (crop.w / crop.h) * (crop.ratio || 1);
-  card.h = Math.max(120, Math.round(card.w / ratio) + 24);
+  card.h = Math.max(120, Math.round(card.w / ratio) + (card.caption ? 24 : 0));
   markDirty("board");
 }
 

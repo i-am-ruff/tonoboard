@@ -166,10 +166,13 @@ test("model 2D resize helpers preserve aspect-locked types and honor customHeigh
   assert.equal(cardHeightFor(color), 310);
 
   // Image and sketch cards stay aspect-locked even if customHeight is present.
+  // Untitled images take their exact photo aspect height; captioned images reserve 24 px for the caption strip.
   const image = createCard("image", 0, 0);
   image.w = 320;
   image.customHeight = 500;
   assert.equal(isAspectLockedCard(image), true);
+  assert.equal(cardHeightFor(image), Math.round(320 / CARD_ASPECTS.image));
+  image.caption = "Reference";
   assert.equal(cardHeightFor(image), Math.round(320 / CARD_ASPECTS.image + 24));
 
   const sketch = createCard("sketch", 0, 0);

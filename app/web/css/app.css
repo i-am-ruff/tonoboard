@@ -1068,6 +1068,7 @@ body.ky-scope {
 /* image */
 
 .mn-image {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1086,6 +1087,30 @@ body.ky-scope {
   height: 24px;
   padding: 0 10px;
   font-size: 11px;
+}
+
+.mn-image-caption:placeholder-shown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  padding: 0 22px 0 10px;
+  opacity: 0;
+  pointer-events: none;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.58));
+  color: #f7f7f7;
+  transition: opacity 110ms ease;
+}
+
+.mn-image-caption:placeholder-shown::placeholder {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.mn-card:hover .mn-image-caption:placeholder-shown,
+.mn-card:focus-within .mn-image-caption:placeholder-shown {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .mn-image-empty {
@@ -4818,7 +4843,7 @@ html[data-reduce-motion="true"] .mn-cards * {
 
 /* Uploaded image keeps its own ratio; the caption keeps a fixed strip below. */
 .mn-image img {
-  object-fit: contain;
+  object-fit: cover;
   background: var(--ky-control);
 }
 
