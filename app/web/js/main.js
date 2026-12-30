@@ -85,8 +85,7 @@ async function boot() {
   void initExternalLinks();
   // After a reset, choose the storage direction before any board or setting is read.
   await initSetupGate();
-  await initAuth();
-  await initSettings();
+  await Promise.all([initAuth(), initSettings(), refreshBoards()]);
   initRender(refs);
   initInteractions(refs);
   initUI(uiRefs);
@@ -108,7 +107,6 @@ async function boot() {
     }
   });
 
-  await refreshBoards();
   const requested = requestedBoardId();
   const requestedBoard = requested
     ? state.boards.find(
