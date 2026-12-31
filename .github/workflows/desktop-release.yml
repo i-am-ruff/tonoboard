@@ -136,7 +136,7 @@ jobs:
 
       - name: Upload Tauri build log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tauri-build-log-${{ matrix.name }}
           path: app/tauri-build.log
@@ -144,7 +144,7 @@ jobs:
           retention-days: 7
 
       - name: Upload bundled artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.paths }}
@@ -189,7 +189,7 @@ jobs:
             "Tonoboard_${version}_amd64.flatpak" com.tonoboard.app
 
       - name: Upload Flatpak
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tonoboard-linux-flatpak
           path: Tonoboard_*.flatpak
@@ -230,7 +230,7 @@ jobs:
 
       - name: Upload release packages
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-packages
           path: release/
