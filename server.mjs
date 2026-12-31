@@ -37,11 +37,11 @@ const HISTORY_PAGE_SIZE = 20;
 const HISTORY_MAX_PAGE_SIZE = 100;
 
 function defaultDataDir() {
-  if (process.env.APPDATA) return path.join(process.env.APPDATA, "com.tonoboard.app");
+  if (process.env.APPDATA) return path.join(process.env.APPDATA, "com.tonoboard.desktop");
   if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Application Support", "com.tonoboard.app");
+    return path.join(os.homedir(), "Library", "Application Support", "com.tonoboard.desktop");
   }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "com.tonoboard.app");
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "com.tonoboard.desktop");
 }
 
 const DATA_DIR = process.env.TONOBOARD_DB_DIR || process.env.KHAOYU_BOARD_DB_DIR || defaultDataDir();

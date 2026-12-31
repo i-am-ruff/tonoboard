@@ -120,8 +120,9 @@ export const DOCUMENTATION_SECTIONS = [
       <h3>Build and install</h3>
       <pre class="mn-docs-code">cd app\\src-tauri
 cargo build --release --bin tonoboard-mcp</pre>
-      <p>Copy <code>tonoboard-mcp.exe</code> beside the app or to a stable folder such as
-      <code>%LOCALAPPDATA%\\Tonoboard\\</code>.</p>
+      <p>Every installer includes both <code>tonoboard</code> and <code>tonoboard-mcp</code> side by
+      side — no separate MCP download is needed. Open <strong>Settings &gt; MCP</strong> after
+      installing to copy your client config.</p>
       <h3>Register a client</h3>
       <pre class="mn-docs-code">{
   "mcpServers": {
@@ -133,7 +134,7 @@ cargo build --release --bin tonoboard-mcp</pre>
       <p>Settings &gt; MCP shows the resolved binary path, the database folder and the 21
       tools, with a copyable client configuration.</p>
       <h3>Database folder</h3>
-      <p>The default is <code>%APPDATA%\\com.tonoboard.app</code>. Set
+      <p>The default is <code>%APPDATA%\\com.tonoboard.desktop</code>. Set
       <code>TONOBOARD_DB_DIR</code> to point the server at another folder for portable setups or
       isolated test runs.</p>
     `,

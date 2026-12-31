@@ -8,7 +8,7 @@
 //
 //   tonoboard-mcp.exe
 //
-// The database directory defaults to %APPDATA%\com.tonoboard.app and can be overridden with
+// The database directory defaults to %APPDATA%\com.tonoboard.desktop and can be overridden with
 // the TONOBOARD_DB_DIR (or legacy KHAOYU_BOARD_DB_DIR) environment variable.
 //
 // Transport: newline-delimited JSON-RPC 2.0 on stdin/stdout; logs go to stderr only.
@@ -2348,23 +2348,23 @@ fn data_root() -> PathBuf {
     // the same database on every OS.
     if cfg!(target_os = "windows") {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            return PathBuf::from(appdata).join("com.tonoboard.app");
+            return PathBuf::from(appdata).join("com.tonoboard.desktop");
         }
     }
     if cfg!(target_os = "macos") {
         if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join("Library/Application Support/com.tonoboard.app");
+            return PathBuf::from(home).join("Library/Application Support/com.tonoboard.desktop");
         }
     }
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("com.tonoboard.app");
+            return PathBuf::from(xdg).join("com.tonoboard.desktop");
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".local/share/com.tonoboard.app");
+        return PathBuf::from(home).join(".local/share/com.tonoboard.desktop");
     }
-    PathBuf::from(".").join("com.tonoboard.app")
+    PathBuf::from(".").join("com.tonoboard.desktop")
 }
 
 fn now_ms() -> i64 {

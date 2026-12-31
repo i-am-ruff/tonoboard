@@ -26,9 +26,9 @@ const CURRENT_SCHEMA_VERSION: i64 = 3;
 pub const DB_FILE: &str = "tonoboard.db";
 const AUTO_BACKUP_PREFIX: &str = "auto-tonoboard-";
 const AUTO_BACKUP_KEEP: usize = 7;
-// Used to copy data from an existing Khaoyu Board install on first launch without deleting it.
-const LEGACY_APP_IDENTIFIER: &str = "com.dezuhan.khaoyuboard";
-const LEGACY_DB_FILES: &[&str] = &["khaoyu-board.db", "khaoyuboard.db"];
+// Used to copy data from a prior install on first launch without deleting it.
+const LEGACY_APP_IDENTIFIERS: &[&str] = &["com.tonoboard.app", "com.dezuhan.khaoyuboard"];
+const LEGACY_DB_FILES: &[&str] = &["tonoboard.db", "khaoyu-board.db", "khaoyuboard.db"];
 const BLOCKED_ASSET_EXTENSIONS: &[&str] = &[
     "exe", "msi", "bat", "cmd", "ps1", "scr", "com", "dll", "jar", "vbs", "js", "lnk",
 ];
@@ -1193,15 +1193,22 @@ pub fn migrate_legacy_data_dir(new_root: &Path) -> Result<(), String> {
     let parent = new_root
         .parent()
         .ok_or("cannot resolve the parent of the data folder")?;
-    let legacy = parent.join(LEGACY_APP_IDENTIFIER);
-    if legacy == new_root {
-        return Ok(());
+    let mut found = None;
+    for ident in LEGACY_APP_IDENTIFIERS {
+        let candidate = parent.join(ident);
+        if candidate == new_root {
+            continue;
+        }
+        if let Some(db_name) = LEGACY_DB_FILES
+            .iter()
+            .copied()
+            .find(|name| candidate.join(name).is_file())
+        {
+            found = Some((candidate, db_name));
+            break;
+        }
     }
-    let Some(legacy_db_name) = LEGACY_DB_FILES
-        .iter()
-        .copied()
-        .find(|name| legacy.join(name).is_file())
-    else {
+    let Some((legacy, legacy_db_name)) = found else {
         return Ok(());
     };
 
@@ -4024,17 +4031,17 @@ mod tests {
     #[test]
     fn legacy_data_folder_is_migrated_to_the_new_identity() {
         let parent = test_root("legacy-dir");
-        let legacy = parent.join(LEGACY_APP_IDENTIFIER);
+        let legacy = parent.join("com.dezuhan.khaoyuboard");
         fs::create_dir_all(legacy.join("assets")).expect("legacy folders");
         {
-            let conn = Connection::open(legacy.join(LEGACY_DB_FILES[0])).expect("legacy db");
+            let conn = Connection::open(legacy.join("khaoyu-board.db")).expect("legacy db");
             conn.execute_batch(SCHEMA).expect("legacy schema");
             write_doc(&conn, &sample_doc("b_migrated", "Migrated", 1_700_000_000))
                 .expect("legacy board");
         }
         fs::write(legacy.join("assets").join("note.txt"), b"asset").expect("legacy asset");
 
-        let new_root = parent.join("com.tonoboard.app-current");
+        let new_root = parent.join("com.tonoboard.desktop-current");
         migrate_legacy_data_dir(&new_root).expect("migration");
 
         assert!(new_root.join(DB_FILE).is_file());

@@ -1,6 +1,6 @@
 [package]
 name = "tonoboard"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local-first visual moodboards, notes and reference workspace"
 edition = "2021"
 rust-version = "1.90"

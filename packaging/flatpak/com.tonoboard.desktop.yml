@@ -1,0 +1,42 @@
+app-id: com.tonoboard.desktop
+runtime: org.gnome.Platform
+runtime-version: "50"
+sdk: org.gnome.Sdk
+command: tonoboard
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=home
+  - --share=network
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.secrets
+  # Single-instance plugin: one running app receives tonoboard:// links via DBus.
+  - --talk-name=org.com_tonoboard_desktop.SingleInstance
+  - --own-name=org.com_tonoboard_desktop.SingleInstance
+
+modules:
+  - name: tonoboard
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/bin /app/share/applications /app/share/icons /app/share/metainfo
+      - cp -a appdir/usr/bin/. /app/bin/
+      - chmod +x /app/bin/*
+      - for icon in appdir/usr/share/icons/hicolor/*/apps/tonoboard.png; do
+          size="$(basename "$(dirname "$(dirname "$icon")")")";
+          install -Dm644 "$icon" "/app/share/icons/hicolor/${size}/apps/com.tonoboard.desktop.png";
+        done
+      - install -Dm644 "appdir/usr/share/applications/Tonoboard.desktop" /app/share/applications/com.tonoboard.desktop.desktop
+      - sed -i 's/^Icon=.*/Icon=com.tonoboard.desktop/' /app/share/applications/com.tonoboard.desktop.desktop
+      - sed -i 's/^Exec=.*/Exec=tonoboard/' /app/share/applications/com.tonoboard.desktop.desktop
+      - grep -q '^MimeType=' /app/share/applications/com.tonoboard.desktop.desktop || sed -i '/^Exec=/a MimeType=x-scheme-handler/tonoboard;' /app/share/applications/com.tonoboard.desktop.desktop
+      - install -Dm644 com.tonoboard.desktop.metainfo.xml /app/share/metainfo/com.tonoboard.desktop.metainfo.xml
+    sources:
+      - type: dir
+        path: appdir
+        dest: appdir
+      - type: file
+        path: com.tonoboard.desktop.metainfo.xml

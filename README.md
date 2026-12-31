@@ -10,12 +10,12 @@ licensed under `AGPL-3.0-only`. See [ATTRIBUTION.md](ATTRIBUTION.md).*
 
 ## Downloads
 
-Version 0.1.0 builds (available on the [GitHub Releases](https://github.com/i-am-ruff/tonoboard/releases/latest) page):
+Version 0.1.1 all-in-one installers (available on the [GitHub Releases](https://github.com/i-am-ruff/tonoboard/releases/latest) page — every installer includes **both Tonoboard and `tonoboard-mcp`**):
 
-- Windows: `Tonoboard_0.1.0_x64-setup.exe` (NSIS) or `Tonoboard_0.1.0_x64_en-US.msi`, plus `tonoboard-mcp-windows-x64.exe`
-- Linux: `Tonoboard_0.1.0_amd64.deb`, `Tonoboard_0.1.0_amd64.AppImage`, `Tonoboard-0.1.0-1.x86_64.rpm`, or `Tonoboard_0.1.0_amd64.flatpak`, plus `tonoboard-mcp-linux-x64`
-- macOS: `Tonoboard_0.1.0_universal.dmg`, plus `tonoboard-mcp-macos-universal`
-- Verification: `SHA256SUMS.txt` is attached to every release.
+- **Windows (recommended):** `Tonoboard_0.1.1_x64-setup.exe` (NSIS) or `Tonoboard_0.1.1_x64_en-US.msi`
+- **macOS (universal):** `Tonoboard_0.1.1_universal.dmg`
+- **Linux:** `Tonoboard_0.1.1_amd64.AppImage`, `Tonoboard_0.1.1_amd64.deb`, `Tonoboard-0.1.1-1.x86_64.rpm`, or `Tonoboard_0.1.1_amd64.flatpak`
+- **Verification:** `SHA256SUMS.txt` is attached to every release.
 
 ![Tonoboard workspace in dark mode](shots/board-dark.png)
 
@@ -61,9 +61,9 @@ client snippet.
 
 Database directory:
 
-- Windows: `%APPDATA%\com.tonoboard.app`
-- macOS: `~/Library/Application Support/com.tonoboard.app`
-- Linux: `$XDG_DATA_HOME/com.tonoboard.app` (usually `~/.local/share/com.tonoboard.app`)
+- Windows: `%APPDATA%\com.tonoboard.desktop`
+- macOS: `~/Library/Application Support/com.tonoboard.desktop`
+- Linux: `$XDG_DATA_HOME/com.tonoboard.desktop` (usually `~/.local/share/com.tonoboard.desktop`)
 
 Set `TONOBOARD_DB_DIR` to override the database location.
 

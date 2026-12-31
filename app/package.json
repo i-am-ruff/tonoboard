@@ -1,7 +1,7 @@
 {
   "name": "tonoboard",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Tonoboard: local-first visual moodboards, references and notes with Tauri v2 and Rust",
   "scripts": {
     "tauri": "tauri",

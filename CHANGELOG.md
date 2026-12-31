@@ -6,6 +6,20 @@ releases prior to the fork are preserved below.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-31
+
+All-in-one installer cleanup and macOS universal packaging fix.
+
+### Fixed
+
+- **macOS universal DMG bundling** — staged the universal `tonoboard-mcp` binary at the exact path
+  Tauri's macOS bundler expects (`target/universal-apple-darwin/release/tonoboard-mcp`) and switched
+  the bundle identifier from `com.tonoboard.app` to `com.tonoboard.desktop` to avoid macOS `.app`
+  extension warnings.
+- **Clean single-installer releases** — every desktop installer (Windows `.exe`/`.msi`, macOS `.dmg`,
+  Linux `.AppImage`/`.deb`/`.rpm`/`.flatpak`) bundles both **Tonoboard** and **`tonoboard-mcp`**
+  side by side, so duplicate standalone binaries are no longer scattered on the Releases page.
+
 ## [0.1.0] - 2026-12-31
 
 First public release of **Tonoboard** (based on Khaoyu Board 0.37.2): rebranded identity and icons,

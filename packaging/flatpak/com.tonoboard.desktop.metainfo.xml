@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.tonoboard.app</id>
+  <id>com.tonoboard.desktop</id>
   <name>Tonoboard</name>
   <summary>Local-first visual moodboards and notes</summary>
   <metadata_license>CC0-1.0</metadata_license>
@@ -11,7 +11,7 @@
       tables, kanban and drawings stored in SQLite. Based on Khaoyu Board.
     </p>
   </description>
-  <launchable type="desktop-id">com.tonoboard.app.desktop</launchable>
+  <launchable type="desktop-id">com.tonoboard.desktop.desktop</launchable>
   <url type="homepage">https://github.com/i-am-ruff/tonoboard</url>
   <developer id="com.tonoboard">
     <name>Tonoboard contributors</name>
@@ -22,6 +22,7 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.1.1" date="2026-12-31" />
     <release version="0.1.0" date="2026-12-31" />
   </releases>
 </component>
