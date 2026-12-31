@@ -1,122 +1,93 @@
-# Khaoyu Board
+# Tonoboard
 
-A local-first visual workspace for thinking, planning and writing. Khaoyu Board runs as a native
-desktop app or a local browser host, stores every board in SQLite, and works without an account or
-network. There is no server component: the app, the local web host and the MCP server are the whole
-product.
+A local-first visual moodboard, reference, and notes workspace for desktop and local web. Tonoboard
+runs as a native Tauri v2 + Rust desktop app (or local Node browser host), stores every board and
+asset in a local SQLite database, integrates with the **Arette** visual similarity engine, and
+ships a 21-tool MCP server (`tonoboard-mcp`) for AI agents.
 
-> **0.37.2 local-first release:** the board, the local web host and the MCP server are the supported
-> surface. Local storage supports multiple boards, with **New Board** in the Workspace popover. No
-> account, server connection, sync or share layer exists in this build.
+*Tonoboard is an independent fork based on [Khaoyu Board](https://github.com/dezuhan/khaoyu-board),
+licensed under `AGPL-3.0-only`. See [ATTRIBUTION.md](ATTRIBUTION.md).*
 
 ## Downloads
 
-Version 0.37.2 local-first builds:
+Version 0.1.0 builds (available on the [GitHub Releases](https://github.com/i-am-ruff/tonoboard/releases/latest) page):
 
-- Windows: `Khaoyu Board_0.37.2_x64-setup.exe` (NSIS) or `Khaoyu Board_0.37.2_x64_en-US.msi`
-- Linux: `Khaoyu.Board_0.37.2_amd64.deb`, `Khaoyu.Board_0.37.2_amd64.AppImage` or
-  `Khaoyu.Board-0.37.2-1.x86_64.rpm`
-- macOS: `Khaoyu.Board_0.37.2_universal.dmg`
+- Windows: `Tonoboard_0.1.0_x64-setup.exe` (NSIS) or `Tonoboard_0.1.0_x64_en-US.msi`, plus `tonoboard-mcp-windows-x64.exe`
+- Linux: `Tonoboard_0.1.0_amd64.deb`, `Tonoboard_0.1.0_amd64.AppImage`, `Tonoboard-0.1.0-1.x86_64.rpm`, or `Tonoboard_0.1.0_amd64.flatpak`, plus `tonoboard-mcp-linux-x64`
+- macOS: `Tonoboard_0.1.0_universal.dmg`, plus `tonoboard-mcp-macos-universal`
+- Verification: `SHA256SUMS.txt` is attached to every release.
 
-The `Desktop builds` workflow (`.github/workflows/desktop-build.yml`) builds every target on a native
-runner, so x64 and arm64 are produced without cross-compilation:
+![Tonoboard workspace in dark mode](shots/board-dark.png)
 
-| Platform | x64 | arm64 |
-| --- | --- | --- |
-| Windows | NSIS `.exe` | NSIS `.exe` |
-| Linux | `.AppImage` | `.AppImage` |
-| macOS | `.dmg` | `.dmg` (plus the universal `.dmg`) |
+## Highlights
 
-Each job also uploads `khaoyu-board-mcp-<os>-<arch>` for the local MCP server.
-
-![Khaoyu Board board](shots/board-light.png)
-
-## About
-
-Khaoyu Board is built around an infinite canvas with plain, editable cards. A board is a single JSON
-document, so text editing, selection, accessibility and IME support come from the browser instead of a
-custom renderer. Nested boards keep large projects readable, and the same document can be edited in the
-desktop app or the local web host.
-
-The project has two parts:
-
-- **Local app** — Tauri v2 + Rust, with a vanilla ES-module frontend and a local SQLite database.
-- **MCP server** — a stdio server that exposes the same SQLite database to local AI agents.
-
-Local use is the only mode. Everything runs offline and no data leaves the machine.
-
-## Core features
-
-- **Infinite canvas** — pan, zoom, dotted grid, marquee selection and keyboard-first editing.
-- **Cards for real work** — note, link, to-do, table, document, sketch, image, video and audio.
-- **Boards and columns** — nested boards with live thumbnails, columns, sections and connections.
-- **Multiple local boards** — the **Workspace** popover switches between boards and creates new ones.
-- **Local-first storage** — SQLite database and local assets; boards open offline.
-- **Desktop and browser** — the same frontend and database in Tauri or through `node server.mjs`.
-- **MCP server** — 14 board tools over stdio for local AI agents, using the same SQLite database.
+- **Pro creative workspace** — unified 46 px header with cascading `[Logo ▾]` menu, Photoshop/AE-style
+  1-col/2-col left tool dock with click-and-hold/right-click sub-tool flyouts, lifted dark charcoal
+  surface (`#131417`), and softened dot grid.
+- **Direct manipulation** — 4-corner resize handles, floating contextual action bar above selected
+  cards (`Replace`, `Crop`, `Similar`, rich-text formatting, lock/duplicate/delete), and clickable
+  zoom presets (`50%`–`200%`, `Shift+1` Fit, `Shift+2` Zoom to selection).
+- **Functional color swatches** — monospace `HEX`/`RGB`/`CMYK` one-click copy, drag a swatch onto
+  any Note or Section to tint it live, and automatic WCAG contrast ratio when selecting two swatches.
+- **Visual sub-board previews** — nested board cards render normalized miniature previews of images,
+  swatches, and layouts inside each sub-board.
+- **Inspiration panel & Arette integration** — select one or more images (or match the whole board)
+  to find visually and aesthetically similar references from an Arette server, local reference
+  folders, or web fallback sources; press `Space` for full-resolution preview and drag directly onto
+  the canvas.
+- **21-tool MCP server (`tonoboard-mcp`)** — stdio MCP server sharing the SQLite WAL database with
+  native visual board/card inspection (`view_board`, `view_card`), Arette/local reference search,
+  atomic `batch_edit`, and live spatial UI sync (pulse + undoable toast when an agent edits your
+  board).
+- **Local-first & offline capable** — boards and assets live in SQLite on your machine. If you have
+  an existing Khaoyu Board data folder, Tonoboard copies it non-destructively on first launch.
 
 ## MCP server
 
-`khaoyu-board-mcp` exposes local boards to MCP clients over stdio. It opens the same SQLite database as
-the app in WAL mode (both can run together) and makes no outbound network requests.
-
-Tools: `list_boards`, `get_board`, `get_board_json`, `get_card`, `search`, `list_comments`,
-`create_board`, `update_board`, `delete_board`, `create_card`, `update_card`, `delete_card`,
-`add_comment` and `connect_cards`.
-
-Build it from the app source:
-
-```bash
-cd app/src-tauri
-cargo build --release --bin khaoyu-board-mcp
-# Linux binary: target/release/khaoyu-board-mcp
-# Windows binary: target/release/khaoyu-board-mcp.exe
-```
-
-Put the binary somewhere stable, then register it with any MCP client:
+`tonoboard-mcp` exposes your local boards to Claude Desktop, Cursor, or any MCP client over stdio:
 
 ```json
 {
   "mcpServers": {
-    "khaoyu-board": {
-      "command": "/absolute/path/to/khaoyu-board-mcp"
+    "tonoboard": {
+      "command": "/absolute/path/to/tonoboard-mcp.exe"
     }
   }
 }
 ```
 
-The repository includes a configuration-only bundle in `dsh-bundle-note-studio-mcp/` for DeepSeek
-Harness; after installing it, the tools appear as `mcp__khaoyu-board__<tool>`. Settings > MCP in the
-app shows the resolved binary path and a copyable client configuration.
+Open **Settings > MCP** inside Tonoboard to view the resolved binary path and copy a ready-to-paste
+client snippet.
 
-The database directory matches the app's app-data folder:
-`%APPDATA%\com.dezuhan.khaoyuboard` on Windows,
-`$XDG_DATA_HOME/com.dezuhan.khaoyuboard` (usually `~/.local/share/com.dezuhan.khaoyuboard`) on Linux,
-and `~/Library/Application Support/com.dezuhan.khaoyuboard` on macOS. Set `KHAOYU_BOARD_DB_DIR` to use
-another folder.
+Database directory:
 
-## Community
+- Windows: `%APPDATA%\com.tonoboard.app`
+- macOS: `~/Library/Application Support/com.tonoboard.app`
+- Linux: `$XDG_DATA_HOME/com.tonoboard.app` (usually `~/.local/share/com.tonoboard.app`)
 
-Questions, feedback, board ideas and translation help are welcome on Discord:
+Set `TONOBOARD_DB_DIR` to override the database location.
 
-- **Discord:** <https://discord.gg/dcbpfeuWt9>
+## Building from source
 
-Before opening a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues
-privately as described in [SECURITY.md](SECURITY.md) instead of in the community chat.
+Requires Node.js 24+ and Rust 1.90+:
 
-## License
+```bash
+cd app
+npm install
+npm run build
 
-Khaoyu Board is open source under the
-[GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`).
+cd src-tauri
+cargo build --release --bin tonoboard-mcp
+```
 
-- You may use, study, modify, self-host, distribute and commercialize the software.
-- If you distribute a modified version, or run a modified version as a network service, you must
-  publish the complete corresponding source under the AGPL and keep the copyright and license notices.
-- Forks must give attribution to Khaoyu Board.
-- The Khaoyu Board name, logo and app icon are not licensed for modified distributions; see
-  [TRADEMARK.md](TRADEMARK.md).
-- Resale is only allowed under AGPL terms with the source available. A fork may not be presented as
-  the official Khaoyu Board app.
+Or run the local browser host backed by the same SQLite database:
 
-This is an independent local-first app. No third-party client code, assets, fonts or icons are
-included; vendored design tokens remain under their own repository license.
+```bash
+npm install
+npm run web
+```
+
+## License & attribution
+
+Licensed under **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. See [LICENSE](LICENSE)
+and [ATTRIBUTION.md](ATTRIBUTION.md).

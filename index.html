@@ -4,32 +4,31 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#111111" />
-    <title>Khaoyu Board · Local-first visual thinking</title>
+    <title>Tonoboard · Local-first visual moodboards &amp; notes</title>
     <meta
       name="description"
-      content="Khaoyu Board is a local-first board for notes, kanban, tables, documents and drawing. No account. No cloud. Your work stays on your machine."
+      content="Tonoboard is a local-first visual moodboard, reference, and notes workspace backed by SQLite, Arette visual search, and an MCP server. No account. No cloud."
     />
-    <meta property="og:title" content="Khaoyu Board · Local-first visual thinking" />
+    <meta property="og:title" content="Tonoboard · Local-first visual moodboards &amp; notes" />
     <meta
       property="og:description"
-      content="A quiet place to arrange ideas. Boards, cards and canvases that live in a local SQLite database."
+      content="Arrange visual references, swatches, notes, and boards in a local SQLite workspace with Inspiration search and MCP support."
     />
-    <meta property="og:image" content="shots/welcome-all-tools.png" />
-    <link rel="icon" href="assets/khaoyu-board.svg" type="image/svg+xml" />
+    <meta property="og:image" content="shots/board-dark.png" />
+    <link rel="icon" href="assets/tonoboard.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="app/web/vendor/ky.css" />
     <link rel="stylesheet" href="app/web/css/fonts.css" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/iconoir@7.12.2/css/iconoir.css" />
     <link rel="stylesheet" href="landing.css" />
-    <script data-name="BMC-Widget" data-cfasync="false" src="https://cdnjs.buymeacoffee.com/1.0.0/widget.prod.min.js" data-id="dezuhan" data-description="Support me on Buy me a coffee!" data-message="" data-color="#5F7FFF" data-position="Right" data-x_margin="18" data-y_margin="18"></script>
   </head>
   <body class="ky-scope lp">
     <a class="lp-skip" href="#main">Skip to content</a>
 
     <header class="lp-nav" id="top">
       <div class="lp-nav-inner">
-        <a class="lp-brand" href="#top" aria-label="Khaoyu Board home">
-          <img class="lp-mark" src="assets/khaoyu-board.svg" alt="" />
-          <span>Khaoyu Board</span>
+        <a class="lp-brand" href="#top" aria-label="Tonoboard home">
+          <img class="lp-mark" src="assets/tonoboard.svg" alt="" />
+          <span>Tonoboard</span>
         </a>
 
         <nav class="lp-links" id="nav-links" aria-label="Landing page">
@@ -50,11 +49,8 @@
             <i class="lp-theme-icon lp-theme-sun iconoir-sun-light" aria-hidden="true"></i>
             <i class="lp-theme-icon lp-theme-moon iconoir-moon-sat" aria-hidden="true"></i>
           </button>
-          <a class="lp-icon-button lp-github" href="https://github.com/dezuhan/khaoyu-board" target="_blank" rel="noreferrer" aria-label="Khaoyu Board on GitHub" title="GitHub">
+          <a class="lp-icon-button lp-github" href="https://github.com/i-am-ruff/tonoboard" target="_blank" rel="noreferrer" aria-label="Tonoboard on GitHub" title="GitHub">
             <i class="lp-social-icon iconoir-github" aria-hidden="true"></i>
-          </a>
-          <a class="lp-icon-button lp-discord" href="https://discord.gg/dcbpfeuWt9" target="_blank" rel="noreferrer" aria-label="Khaoyu Board community on Discord" title="Discord">
-            <i class="lp-social-icon iconoir-discord" aria-hidden="true"></i>
           </a>
           <a class="lp-button lp-button-small" href="#download">Download</a>
           <button
@@ -76,25 +72,25 @@
         <div class="lp-hero-glow" aria-hidden="true"></div>
         <p class="lp-eyebrow" data-reveal>
           <span class="lp-dot"></span>
-          Khaoyu Board 0.37.2 · local-first
+          Tonoboard 0.1.0 · local-first
         </p>
         <h1 data-reveal>Think in boards.<br /><span>Keep it local.</span></h1>
         <p class="lp-lede" data-reveal>
-          Moodboard, Notes, kanban, tables, documents and drawing on one quiet canvas. Your boards live in SQLite on this computer for <b>7MB installer</b>.
+          Visual moodboards, notes, swatches, Inspiration search, and an MCP server on one quiet canvas. Your boards live in SQLite on this computer.
         </p>
         <div class="lp-hero-actions" data-reveal>
           <a class="lp-button" href="#download">Download</a>
           <a class="lp-button lp-button-quiet" href="#screens">See it in action</a>
         </div>
-        <p class="lp-hero-meta" data-reveal>No sign-in · No cloud · 7 MB installer · Works fully offline</p>
+        <p class="lp-hero-meta" data-reveal>No sign-in · No cloud · Works offline · AGPL-3.0 (based on Khaoyu Board)</p>
 
         <div class="lp-window lp-hero-window" data-reveal>
           <div class="lp-window-bar" aria-hidden="true">
             <span class="lp-window-dots"><i></i><i></i><i></i></span>
-            <span>Khaoyu Board - Home</span>
+            <span>Tonoboard — World Mood</span>
             <span class="lp-window-status">Saved</span>
           </div>
-          <img src="shots/welcome-all-tools.png" alt="Khaoyu Board board in dark mode with notes, color swatches and comments" />
+          <img src="shots/board-dark.png" alt="Tonoboard board in dark mode with images, notes, color swatches and floating toolbar" />
         </div>
       </section>
 
@@ -169,29 +165,29 @@
             <h2>One app, many surfaces.</h2>
           </div>
           <div class="lp-tabs" role="tablist" aria-label="Screenshots">
-            <button type="button" class="is-active" data-shot="boards" role="tab" aria-selected="true">Boards</button>
-            <button type="button" data-shot="welcome" role="tab" aria-selected="false">Welcome</button>
+            <button type="button" class="is-active" data-shot="dark" role="tab" aria-selected="true">Dark mode</button>
+            <button type="button" data-shot="light" role="tab" aria-selected="false">Light mode</button>
+            <button type="button" data-shot="inspiration" role="tab" aria-selected="false">Inspiration</button>
             <button type="button" data-shot="settings" role="tab" aria-selected="false">Settings</button>
-            <button type="button" data-shot="writing" role="tab" aria-selected="false">Writing</button>
-            <button type="button" data-shot="drawing" role="tab" aria-selected="false">Drawing</button>
+            <button type="button" data-shot="home" role="tab" aria-selected="false">Home</button>
           </div>
         </div>
 
         <div class="lp-window lp-showcase" data-reveal>
           <div class="lp-window-bar" aria-hidden="true">
             <span class="lp-window-dots"><i></i><i></i><i></i></span>
-            <span id="shot-title">Khaoyu Board - Boards</span>
+            <span id="shot-title">Tonoboard — Dark mode</span>
             <span class="lp-window-status">Preview</span>
           </div>
           <img
             id="shot-image"
-            src="shots/board-light.png"
-            alt="Khaoyu Board board in light mode"
-            data-boards="shots/board-light.png"
-            data-welcome="shots/welcome-all-tools.png"
-            data-settings="shots/settings-general.png"
-            data-writing="shots/doc-editor.png"
-            data-drawing="shots/drawing-editor.png"
+            src="shots/board-dark.png"
+            alt="Tonoboard board in dark mode"
+            data-dark="shots/board-dark.png"
+            data-light="shots/board-light.png"
+            data-inspiration="shots/inspiration-dark.png"
+            data-settings="shots/settings-performance.png"
+            data-home="shots/home-dark.png"
           />
         </div>
       </section>
@@ -201,19 +197,18 @@
           <p class="lp-kicker">Local-first, by design</p>
           <h2>Your work is not a service.</h2>
           <p>
-            Khaoyu Board opens a SQLite database and an assets folder. That is the whole backend.
+            Tonoboard opens a SQLite database and an assets folder. That is the whole backend.
             No account, no sync, no waiting for a network that is not there.
           </p>
           <ul class="lp-check-list">
-            <li><span aria-hidden="true">✓</span> Boards and cards are written locally after five seconds.</li>
+            <li><span aria-hidden="true">✓</span> Boards and cards are written locally automatically.</li>
             <li><span aria-hidden="true">✓</span> Settings, backups and history live in the same data folder.</li>
-            <li><span aria-hidden="true">✓</span> The optional MCP server reads the same database.</li>
-            <!-- <li><span aria-hidden="true">✓</span> Share and Sync are disabled in this build; there is no login flow.</li> -->
+            <li><span aria-hidden="true">✓</span> The 21-tool MCP server reads and edits the same database.</li>
           </ul>
-          <a class="lp-text-link" href="https://github.com/dezuhan/khaoyu-board" target="_blank" rel="noreferrer">Read the source <span aria-hidden="true">↗</span></a>
+          <a class="lp-text-link" href="https://github.com/i-am-ruff/tonoboard" target="_blank" rel="noreferrer">Read the source <span aria-hidden="true">↗</span></a>
         </div>
         <div class="lp-local-visual" data-reveal>
-          <img src="shots/welcome-all-tools.png" alt="Welcome board with the enabled Khaoyu Board card types" />
+          <img src="shots/home-dark.png" alt="Tonoboard Home screen with board previews" />
         </div>
       </section>
 
@@ -303,23 +298,19 @@
         <div class="lp-download-card" data-reveal>
           <p class="lp-kicker">Get the app</p>
           <h2>Start with a blank board.</h2>
-          <p>Windows installers are built from this repository. No account is created, and nothing leaves the machine.</p>
+          <p>Installers for Windows, Linux, and macOS plus the MCP server binary are built directly from this repository.</p>
           <div class="lp-download-actions">
-            <a class="lp-button" href="https://github.com/dezuhan/khaoyu-board/releases/latest" target="_blank" rel="noreferrer">
+            <a class="lp-button" href="https://github.com/i-am-ruff/tonoboard/releases/latest" target="_blank" rel="noreferrer">
               Download
             </a>
-            <a class="lp-button lp-button-quiet" href="https://github.com/dezuhan/khaoyu-board" target="_blank" rel="noreferrer">
+            <a class="lp-button lp-button-quiet" href="https://github.com/i-am-ruff/tonoboard" target="_blank" rel="noreferrer">
               View source
-            </a>
-            <a class="lp-button lp-button-quiet" href="https://discord.gg/dcbpfeuWt9" target="_blank" rel="noreferrer">
-              Join the community
             </a>
           </div>
           <div class="lp-download-meta">
-            <span>MSI + NSIS</span>
-            <span>7 MB installer</span>
-            <span>Windows 10/11 x64</span>
-            <span>AGPL-3.0</span>
+            <span>Windows · Linux · macOS</span>
+            <span>Includes tonoboard-mcp</span>
+            <span>AGPL-3.0-only</span>
           </div>
         </div>
       </section>
@@ -328,10 +319,10 @@
     <footer class="lp-footer">
       <div class="lp-footer-inner">
         <div class="lp-footer-brand">
-          <img class="lp-mark" src="assets/khaoyu-board.svg" alt="" />
+          <img class="lp-mark" src="assets/tonoboard.svg" alt="" />
           <div>
-            <strong>Khaoyu Board</strong>
-            <p>Local-first visual thinking.</p>
+            <strong>Tonoboard</strong>
+            <p>Local-first visual moodboards &amp; notes.</p>
           </div>
         </div>
         <div class="lp-footer-links">
@@ -340,15 +331,14 @@
           <a href="#local">Local-first</a>
           <a href="#roadmap">Roadmap</a>
           <a href="#download">Download</a>
-          <a href="https://discord.gg/dcbpfeuWt9" target="_blank" rel="noreferrer">Discord</a>
           <a href="README.md">Documentation</a>
           <a href="LICENSE" id="license-trigger">License</a>
-          <a href="TRADEMARK.md" id="trademark-trigger">Trademark</a>
+          <a href="ATTRIBUTION.md">Attribution</a>
         </div>
       </div>
       <div class="lp-footer-bottom">
-        <span>© 2026 Khaoyu Board. Open source under AGPL-3.0. Branding is not licensed.</span>
-        <span>Built with the Khaoyu design system.</span>
+        <span>© 2026 Tonoboard contributors. Open source under AGPL-3.0-only.</span>
+        <span>Based on <a href="https://github.com/dezuhan/khaoyu-board" target="_blank" rel="noreferrer">Khaoyu Board</a>.</span>
       </div>
     </footer>
 
@@ -362,9 +352,9 @@
       </header>
       <div class="lp-license-body">
         <p>
-          Khaoyu Board is free software under the GNU Affero General Public License, version 3 only.
-          You can use it commercially, but modified versions and network services must keep their
-          complete source available.
+          Tonoboard is free software under the GNU Affero General Public License, version 3 only,
+          based on Khaoyu Board. Modified versions and network services must keep their complete
+          corresponding source available under the same license.
         </p>
         <div class="lp-license-grid">
           <section>
@@ -381,77 +371,14 @@
               <li>Keep copyright and license notices</li>
               <li>Publish the source of modified versions</li>
               <li>Publish source for network services</li>
-              <li>Give attribution to Khaoyu Board</li>
-            </ul>
-          </section>
-          <section>
-            <h3>Not granted</h3>
-            <ul>
-              <li>The Khaoyu Board name</li>
-              <li>The logo and app icon</li>
-              <li>Official status or endorsement</li>
+              <li>Preserve upstream attribution</li>
             </ul>
           </section>
         </div>
-        <p class="lp-license-note">
-          This is a summary, not legal advice. The full license text governs. Forks must use their own
-          branding and may not be presented as the official Khaoyu Board app.
-        </p>
       </div>
       <footer class="lp-license-actions">
-        <button type="button" class="lp-button lp-button-quiet" id="license-trademark">Trademark policy</button>
+        <a class="lp-button lp-button-quiet" href="ATTRIBUTION.md" target="_blank" rel="noreferrer">Attribution</a>
         <a class="lp-button" href="LICENSE" target="_blank" rel="noreferrer">Read full license</a>
-      </footer>
-    </dialog>
-
-    <dialog class="lp-license-dialog" id="trademark-dialog" aria-labelledby="trademark-title">
-      <header class="lp-license-head">
-        <div>
-          <p class="lp-kicker">Brand policy</p>
-          <h2 id="trademark-title">Khaoyu Board trademark</h2>
-        </div>
-        <button type="button" class="lp-icon-button" id="trademark-close">Close</button>
-      </header>
-      <div class="lp-license-body">
-        <p>
-          The Khaoyu Board name, logo and app icon are brand identifiers. The AGPL covers the source
-          code, but it does not grant permission to use the branding for a modified or third-party
-          distribution.
-        </p>
-        <div class="lp-license-grid">
-          <section>
-            <h3>Allowed</h3>
-            <ul>
-              <li>Accurate references to Khaoyu Board</li>
-              <li>Forks with a new name and logo</li>
-              <li>Statements like "based on Khaoyu Board"</li>
-            </ul>
-          </section>
-          <section>
-            <h3>Required</h3>
-            <ul>
-              <li>Replace the name, logo and app icon in a fork</li>
-              <li>Keep attribution to Khaoyu Board</li>
-              <li>Link to the fork's AGPL source</li>
-            </ul>
-          </section>
-          <section>
-            <h3>Not allowed</h3>
-            <ul>
-              <li>Modified builds using the Khaoyu Board name</li>
-              <li>The app icon for a fork</li>
-              <li>Official status or endorsement claims</li>
-            </ul>
-          </section>
-        </div>
-        <p class="lp-license-note">
-          Trademark rules are separate from the AGPL and do not reduce the code rights the license
-          grants. A commercial fork is allowed only with its own branding and its source available.
-        </p>
-      </div>
-      <footer class="lp-license-actions">
-        <button type="button" class="lp-button lp-button-quiet" id="trademark-license">View license</button>
-        <a class="lp-button" href="TRADEMARK.md" target="_blank" rel="noreferrer">Read full policy</a>
       </footer>
     </dialog>
 

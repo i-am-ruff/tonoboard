@@ -1,18 +1,18 @@
 {
-  "name": "khaoyu-board-web",
+  "name": "tonoboard-web",
   "private": true,
-  "version": "0.37.2",
+  "version": "0.1.0",
   "type": "module",
-  "description": "Local web host for Khaoyu Board, backed by the same SQLite database as the desktop app",
+  "description": "Local web host for Tonoboard, backed by the same SQLite database as the desktop app",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "https://github.com/dezuhan/khaoyu-board.git"
+    "url": "https://github.com/i-am-ruff/tonoboard.git"
   },
   "bugs": {
-    "url": "https://github.com/dezuhan/khaoyu-board/issues"
+    "url": "https://github.com/i-am-ruff/tonoboard/issues"
   },
-  "homepage": "https://github.com/dezuhan/khaoyu-board#readme",
+  "homepage": "https://github.com/i-am-ruff/tonoboard#readme",
   "engines": {
     "node": ">=24"
   },

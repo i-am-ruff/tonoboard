@@ -1,15 +1,45 @@
 # Changelog
 
-All notable changes to Khaoyu Board are recorded here. The format follows Keep a Changelog and the
-project uses Semantic Versioning.
-
-Each released version stays compact: one or two sentences of summary, then bullets for the main points
-grouped under `Added`, `Changed`, `Fixes` or `Performance`. A bullet describes one user-visible outcome,
-not one commit; measurements belong in the bullet that needs them. `[Unreleased]` is the working log,
-and when a version ships its section is trimmed to that shape, so the draft release notes can be built
-from it without copying a commit list.
+All notable changes to Tonoboard are recorded here. The format follows Keep a Changelog and the
+project uses Semantic Versioning. Tonoboard is based on Khaoyu Board (AGPL-3.0-only); upstream
+releases prior to the fork are preserved below.
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-31
+
+First public release of **Tonoboard** (based on Khaoyu Board 0.37.2): rebranded identity and icons,
+redesigned desktop UX/UI, Inspiration visual reference engine backed by Arette, and a 21-tool MCP
+server with visual inspection and atomic batch edits.
+
+### Added
+
+- **Unified 46 px desktop header & Pro Left Dock** — cascading `[Logo ▾]` menu, explanatory
+  Undo/Redo tooltips, quiet `Ctrl+K` command bar, 1-col/2-col dock with click-and-hold and
+  right-click sub-tool flyout shelves, and clickable zoom presets (`Shift+1` Fit, `Shift+2` Zoom to
+  selection).
+- **Direct manipulation & functional swatches** — 4-corner resize handles on cards, floating
+  contextual action bar directly above selected cards, monospace one-click copy on swatches,
+  drag-swatch-to-tint on notes and sections, and WCAG contrast ratio badge when selecting two
+  swatches.
+- **Visual sub-board previews** — nested board cards render normalized miniature previews of images,
+  color palettes, and card layouts.
+- **Inspiration panel & Arette integration** — select one or more images (or match the whole board)
+  for visual similarity search via Arette, local reference folders, or web fallbacks, with Spacebar
+  full-resolution preview and drag-to-board placement.
+- **21-tool MCP server (`tonoboard-mcp`)** — native visual board and card inspection (`view_board`,
+  `view_card`), Arette/local reference search, atomic `batch_edit`, and live spatial sync feedback
+  (card highlight pulse + undoable toast).
+- **Application zoom** (`Ctrl+Alt+=`, `Ctrl+Alt+-`, `Ctrl+Alt+0`) and non-destructive first-run data
+  copy from legacy Khaoyu Board folders.
+
+### Changed
+
+- Rebranded to **Tonoboard** (`com.tonoboard.app`, `tonoboard://`, `tonoboard-mcp`) with original
+  SVG and multi-platform app icons, updated Settings/Home/Shortcuts modals, and lifted dark charcoal
+  canvas (`#131417`) with softened dot grids.
+- Fixed startup freeze (non-blocking GPU/storage probes), middle-mouse pan and Ctrl+wheel zoom
+  reliability, image card blank caption bars, and hover jump.
 
 ## [0.37.2] - 2026-11-30
 

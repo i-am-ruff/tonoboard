@@ -661,7 +661,7 @@ function pages() {
           "Server binary",
           bridge.hasWeb
             ? "Desktop app only"
-            : cachedMcpPath || (bridge.hasTauri ? "Detecting..." : "khaoyu-board-mcp.exe")
+            : cachedMcpPath || (bridge.hasTauri ? "Detecting..." : "tonoboard-mcp.exe")
         ),
         info("Database", awaitPath()),
         info("Available tools", "21 tools (board, vision, batch edit, Arette)"),
@@ -673,6 +673,7 @@ function pages() {
       title: t("nav.about"),
       rows: () => [
         info("Version", currentVersion() || bridge.webInfo?.version || "unknown"),
+        info("License", "AGPL-3.0-only · Based on Khaoyu Board"),
         {
           type: "action",
           label: releaseSummary(),
@@ -688,7 +689,7 @@ function pages() {
           type: "action",
           label: t("about.feedback"),
           buttonLabel: t("about.open"),
-          run: () => bridge.openExternal("https://github.com/dezuhan/khaoyu-board/issues/new"),
+          run: () => bridge.openExternal("https://github.com/i-am-ruff/tonoboard/issues/new"),
         },
         subhead("Danger zone"),
         {
@@ -699,7 +700,7 @@ function pages() {
           run: async () => {
             const { confirmAction } = await import("./ui.js");
             const confirmed = await confirmAction({
-              title: "Reset Khaoyu Board?",
+              title: "Reset Tonoboard?",
               message:
                 "This permanently deletes every board, card, connection, uploaded file, account, setting and activity entry in this database. The app will start again like a fresh installation. This cannot be undone.",
               confirmLabel: "Reset everything",
@@ -763,8 +764,8 @@ function mcpConfig() {
   return JSON.stringify(
     {
       mcpServers: {
-        "khaoyu-board": {
-          command: cachedMcpPath || "khaoyu-board-mcp.exe",
+        tonoboard: {
+          command: cachedMcpPath || "tonoboard-mcp.exe",
         },
       },
     },
@@ -1904,7 +1905,7 @@ function renderExternalSchemes(content) {
   section.append(heading("External URL schemes"));
   section.append(
     noteEl(
-      "http, https and mailto links always open. Add a scheme such as khaoyuboard or vscode so a link card can hand the link to the app registered for that scheme. A new scheme asks for confirmation once and is then remembered here."
+      "http, https and mailto links always open. Add a scheme such as tonoboard or vscode so a link card can hand the link to the app registered for that scheme. A new scheme asks for confirmation once and is then remembered here."
     )
   );
 
@@ -1949,7 +1950,7 @@ function renderExternalSchemes(content) {
   formLabel.textContent = "Add a scheme";
   const input = document.createElement("input");
   input.className = "ky-input mn-external-scheme-input";
-  input.placeholder = "khaoyuboard";
+  input.placeholder = "tonoboard";
   input.setAttribute("aria-label", "External URL scheme");
   const add = document.createElement("button");
   add.type = "button";
@@ -1958,7 +1959,7 @@ function renderExternalSchemes(content) {
   const submit = () => {
     const scheme = input.value.trim().toLowerCase().replace(/:$/, "");
     if (!isValidScheme(scheme)) {
-      setStatus("Enter a scheme such as khaoyuboard (letters, digits, +, - and . only)");
+      setStatus("Enter a scheme such as tonoboard (letters, digits, +, - and . only)");
       return;
     }
     if (isBlockedScheme(scheme)) {

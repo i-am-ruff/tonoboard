@@ -6,8 +6,7 @@ export const DOCUMENTATION_SECTIONS = [
     id: "start",
     label: "Getting started",
     html: `
-      <p class="mn-docs-lead">Khaoyu Board is a local-first board app. Boards stay on this device: there is no server, account or
-      sync layer, and no request leaves the machine.</p>
+      <p class="mn-docs-lead">Tonoboard is a local-first visual moodboard and notes app (based on Khaoyu Board). Boards stay on this device: there is no account or sync layer required.</p>
       <ul>
         <li>On first run create the local admin account, then sign in on later launches. An account is
         required so board and account activity is attributed.</li>
@@ -103,11 +102,11 @@ export const DOCUMENTATION_SECTIONS = [
     id: "mcp",
     label: "MCP server",
     html: `
-      <p class="mn-docs-lead">A second binary, <code>khaoyu-board-mcp.exe</code>, exposes the boards to AI
+      <p class="mn-docs-lead">A second binary, <code>tonoboard-mcp.exe</code>, exposes the boards to AI
       agents over the Model Context Protocol on stdio. It opens the same SQLite database as the app in
-      WAL mode, so both can run at once, and it never talks to the network.</p>
+      WAL mode, so both can run at once.</p>
       <h3>Tools</h3>
-      <p>14 tools are available:</p>
+      <p>21 tools are available (board CRUD, visual rendering, batch editing, layout and Arette reference search):</p>
       <ul>
         <li>Read: <code>list_boards</code>, <code>get_board</code>, <code>get_board_json</code>,
         <code>get_card</code>, <code>search</code>, <code>list_comments</code>.</li>
@@ -120,26 +119,22 @@ export const DOCUMENTATION_SECTIONS = [
       Logs go to stderr so stdout stays a clean JSON-RPC stream.</p>
       <h3>Build and install</h3>
       <pre class="mn-docs-code">cd app\\src-tauri
-$env:CARGO_TARGET_DIR='C:\\temp\\mn-target'
-cmd /c "call ""C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat"" && cargo build --release --bin khaoyu-board-mcp"</pre>
-      <p>The binary lands in the Cargo target folder and is copied to <code>dist/</code>. The
-      installers currently ship only the app executable, so copy <code>khaoyu-board-mcp.exe</code>
-      beside the app or to a stable folder such as
-      <code>%LOCALAPPDATA%\\Khaoyu Board\\</code>.</p>
+cargo build --release --bin tonoboard-mcp</pre>
+      <p>Copy <code>tonoboard-mcp.exe</code> beside the app or to a stable folder such as
+      <code>%LOCALAPPDATA%\\Tonoboard\\</code>.</p>
       <h3>Register a client</h3>
       <pre class="mn-docs-code">{
   "mcpServers": {
-    "khaoyu-board": {
-      "command": "C:/path/to/khaoyu-board-mcp.exe"
+    "tonoboard": {
+      "command": "C:/path/to/tonoboard-mcp.exe"
     }
   }
 }</pre>
-      <p>Settings &gt; MCP shows the resolved binary path, the transport, the database folder and the 14
-      tools, with a copyable client configuration. The repository also ships a configuration-only
-      DeepSeek Harness bundle in <code>dsh-bundle-note-studio-mcp/</code>.</p>
+      <p>Settings &gt; MCP shows the resolved binary path, the database folder and the 21
+      tools, with a copyable client configuration.</p>
       <h3>Database folder</h3>
-      <p>The default is <code>%APPDATA%\\com.dezuhan.khaoyuboard</code>. Set
-      <code>KHAOYU_BOARD_DB_DIR</code> to point the server at another folder for portable setups or
+      <p>The default is <code>%APPDATA%\\com.tonoboard.app</code>. Set
+      <code>TONOBOARD_DB_DIR</code> to point the server at another folder for portable setups or
       isolated test runs.</p>
     `,
   },
@@ -186,7 +181,7 @@ cmd /c "call ""C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\
       <h3>Backup</h3>
       <ul>
         <li>Back up now writes a consistent SQLite snapshot plus assets to
-        <code>Documents/Khaoyu Board Backups</code>.</li>
+        <code>Documents/Tonoboard Backups</code>.</li>
         <li>Automatic backup can run every day, every 3, 7 or 14 days, or every month (30 days). The
         schedule runs while the app is open, and a missed interval is caught up on the next launch.</li>
         <li>A manual backup or Export ZIP resets the automatic schedule so the backup is not
@@ -218,7 +213,7 @@ cmd /c "call ""C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\
     label: "Updates",
     html: `
       <p class="mn-docs-lead">The app checks the latest GitHub release of
-      <code>dezuhan/khaoyu-board</code>. It never downloads or runs an installer.</p>
+      <code>i-am-ruff/tonoboard</code>. It never downloads or runs an installer.</p>
       <h3>When it checks</h3>
       <ul>
         <li>Once at startup, then every hour while the app stays open.</li>
@@ -262,7 +257,7 @@ cmd /c "call ""C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\
         overwrite silently.</li>
         <li>If the desktop build cannot reach <code>http://localhost</code>, rebuild the app so the
         current CSP applies.</li>
-        <li>If the browser build shows the wrong database, check the <code>KHAOYU_BOARD_DB_DIR</code>
+        <li>If the browser build shows the wrong database, check the <code>TONOBOARD_DB_DIR</code>
         folder and the database path reported by /status.</li>
       </ul>
       <h3>Checks</h3>

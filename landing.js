@@ -1,10 +1,10 @@
-// Khaoyu Board landing page interactions. No framework, no external requests.
+// Tonoboard landing page interactions. No framework, no external requests.
 
 const root = document.documentElement;
 root.classList.add("lp-js");
 
 const themeButton = document.getElementById("theme-toggle");
-const THEME_KEY = "khaoyu.landing.theme";
+const THEME_KEY = "tonoboard.landing.theme";
 
 function applyTheme(theme) {
   root.dataset.kyTheme = theme;
@@ -51,30 +51,30 @@ document.addEventListener("click", (event) => {
 
 // Screenshot tabs.
 const shots = {
-  boards: {
-    src: "shots/board-light.png",
-    alt: "Khaoyu Board board in light mode with cards and comments",
-    title: "Khaoyu Board - Boards",
+  dark: {
+    src: "shots/board-dark.png",
+    alt: "Tonoboard board in dark mode with images, swatches and floating toolbar",
+    title: "Tonoboard — Dark mode",
   },
-  welcome: {
-    src: "shots/welcome-all-tools.png",
-    alt: "Welcome board with the enabled Khaoyu Board card types",
-    title: "Khaoyu Board - Welcome",
+  light: {
+    src: "shots/board-light.png",
+    alt: "Tonoboard board in light mode with two-column pro dock",
+    title: "Tonoboard — Light mode",
+  },
+  inspiration: {
+    src: "shots/inspiration-dark.png",
+    alt: "Tonoboard Inspiration drawer with Arette integration",
+    title: "Tonoboard — Inspiration",
   },
   settings: {
-    src: "shots/settings-general.png",
-    alt: "Khaoyu Board Settings on the General page",
-    title: "Khaoyu Board - Settings",
+    src: "shots/settings-performance.png",
+    alt: "Tonoboard Settings modal on the Performance page",
+    title: "Tonoboard — Settings",
   },
-  writing: {
-    src: "shots/doc-editor.png",
-    alt: "Khaoyu Board document editor",
-    title: "Khaoyu Board - Writing",
-  },
-  drawing: {
-    src: "shots/drawing-editor.png",
-    alt: "Khaoyu Board drawing editor",
-    title: "Khaoyu Board - Drawing",
+  home: {
+    src: "shots/home-dark.png",
+    alt: "Tonoboard Home screen with visual board previews",
+    title: "Tonoboard — Home",
   },
 };
 

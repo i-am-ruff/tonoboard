@@ -1,20 +1,11 @@
 name: Desktop builds
 
 # Builds the desktop installers for Windows, Linux and macOS on both x64 and arm64, plus the
-# khaoyu-board-mcp sidecar. ARM runs on native arm64 runners, so no cross-compilation is needed:
-#   Windows  -> NSIS .exe        (windows-latest x64, windows-11-arm arm64)
-#   Linux    -> .AppImage        (ubuntu-24.04 x64, ubuntu-24.04-arm arm64)
-#   macOS    -> .dmg             (macos-15-intel x64, macos-latest arm64)
-# macOS also produces the universal .dmg (Intel + Apple Silicon in one app) from the arm64 runner.
-#
-# Runs on a v* tag, on manual dispatch, or on pull requests that touch this file. Every job uploads
-# its installers as artifacts; the release job attaches them to the GitHub release for a tag.
+# tonoboard-mcp sidecar. Runs on manual dispatch or pull requests; tagged releases are built and
+# published by desktop-release.yml so the two workflows never race on the same GitHub release.
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
   pull_request:
     paths:
       - ".github/workflows/desktop-build.yml"
@@ -133,13 +124,13 @@ jobs:
         working-directory: app/src-tauri
         run: |
           mkdir -p target/universal-apple-darwin/release
-          cargo build --release --target aarch64-apple-darwin --bin khaoyu-board-mcp
-          cargo build --release --target x86_64-apple-darwin --bin khaoyu-board-mcp
+          cargo build --release --target aarch64-apple-darwin --bin tonoboard-mcp
+          cargo build --release --target x86_64-apple-darwin --bin tonoboard-mcp
           lipo -create \
-            target/aarch64-apple-darwin/release/khaoyu-board-mcp \
-            target/x86_64-apple-darwin/release/khaoyu-board-mcp \
-            -output target/universal-apple-darwin/release/khaoyu-board-mcp
-          chmod +x target/universal-apple-darwin/release/khaoyu-board-mcp
+            target/aarch64-apple-darwin/release/tonoboard-mcp \
+            target/x86_64-apple-darwin/release/tonoboard-mcp \
+            -output target/universal-apple-darwin/release/tonoboard-mcp
+          chmod +x target/universal-apple-darwin/release/tonoboard-mcp
 
       - name: Build desktop bundles
         working-directory: app
@@ -195,10 +186,10 @@ jobs:
             macOS)   os="macos" ;;
           esac
           if [ "$target" != "universal-apple-darwin" ]; then
-            for bin in khaoyu-board-mcp khaoyu-board-mcp.exe; do
+            for bin in tonoboard-mcp tonoboard-mcp.exe; do
               if [ -f "$base/release/$bin" ]; then
                 ext=""; case "$bin" in *.exe) ext=".exe" ;; esac
-                cp "$base/release/$bin" "$out/khaoyu-board-mcp-${os}-${{ matrix.arch }}${ext}"
+                cp "$base/release/$bin" "$out/tonoboard-mcp-${os}-${{ matrix.arch }}${ext}"
               fi
             done
           fi
@@ -208,7 +199,7 @@ jobs:
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: khaoyu-board-${{ matrix.arch }}-${{ matrix.runner }}
+          name: tonoboard-${{ matrix.arch }}-${{ matrix.runner }}
           path: out/${{ matrix.name }}/*
           if-no-files-found: error
           retention-days: 14

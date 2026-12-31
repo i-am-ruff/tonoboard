@@ -23,14 +23,12 @@ struct AuthState(Mutex<Option<auth::SessionUser>>);
 
 pub(crate) const MAX_ASSET_BYTES: u64 = 100 * 1024 * 1024;
 const CURRENT_SCHEMA_VERSION: i64 = 3;
-pub const DB_FILE: &str = "khaoyu-board.db";
-const AUTO_BACKUP_PREFIX: &str = "auto-khaoyu-board-";
+pub const DB_FILE: &str = "tonoboard.db";
+const AUTO_BACKUP_PREFIX: &str = "auto-tonoboard-";
 const AUTO_BACKUP_KEEP: usize = 7;
-// Only used to find and migrate data written by releases before the rename. These values must keep
-// matching the identifiers those releases actually wrote, or the migration becomes a no-op and an
-// upgraded install starts on an empty database.
+// Used to copy data from an existing Khaoyu Board install on first launch without deleting it.
 const LEGACY_APP_IDENTIFIER: &str = "com.dezuhan.khaoyuboard";
-const LEGACY_DB_FILE: &str = "khaoyuboard.db";
+const LEGACY_DB_FILES: &[&str] = &["khaoyu-board.db", "khaoyuboard.db"];
 const BLOCKED_ASSET_EXTENSIONS: &[&str] = &[
     "exe", "msi", "bat", "cmd", "ps1", "scr", "com", "dll", "jar", "vbs", "js", "lnk",
 ];
@@ -324,10 +322,12 @@ fn backup_db_path(source: &Path) -> Result<PathBuf, String> {
     if current.is_file() {
         return Ok(current);
     }
-    // Backups made before the rename used the old database filename.
-    let legacy = source.join(LEGACY_DB_FILE);
-    if legacy.is_file() {
-        return Ok(legacy);
+    // Backups made before the rebrand used Khaoyu Board database filenames.
+    for name in LEGACY_DB_FILES {
+        let legacy = source.join(name);
+        if legacy.is_file() {
+            return Ok(legacy);
+        }
     }
     Err("Restore backup has no database file".into())
 }
@@ -346,7 +346,7 @@ fn validate_backup_database(path: &Path) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     if tables < 3 {
-        return Err("That folder is not a Khaoyu Board backup".into());
+        return Err("That folder is not a Tonoboard backup".into());
     }
     let integrity: String = conn
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -388,7 +388,7 @@ fn restore_from(root: &Path, source: &Path) -> Result<(), String> {
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_millis())
         .unwrap_or(0);
-    let temp_db = root.join("khaoyu-board.restore.db");
+    let temp_db = root.join("tonoboard.restore.db");
     let temp_assets = root.join("assets.restore");
     let _ = fs::remove_file(&temp_db);
     let _ = fs::remove_dir_all(&temp_assets);
@@ -480,7 +480,7 @@ fn apply_pending_restore(root: &Path) -> Result<(), String> {
                 format!("Backup: {}\nError: {error}\n", source.display()),
             );
             let _ = fs::remove_file(&marker);
-            eprintln!("khaoyu-board: restore failed: {error}");
+            eprintln!("tonoboard: restore failed: {error}");
             Ok(())
         }
     }
@@ -1184,8 +1184,8 @@ fn normalize_timestamps(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// Move data written under the pre-rename app identifier to the current one. The copy is validated
-/// before the old directory is removed, so a failed migration never destroys the only database.
+/// Copy data written under a prior Khaoyu Board install to Tonoboard on first launch. The legacy
+/// directory is preserved untouched so existing installs remain intact.
 pub fn migrate_legacy_data_dir(new_root: &Path) -> Result<(), String> {
     if new_root.join(DB_FILE).is_file() {
         return Ok(());
@@ -1194,13 +1194,20 @@ pub fn migrate_legacy_data_dir(new_root: &Path) -> Result<(), String> {
         .parent()
         .ok_or("cannot resolve the parent of the data folder")?;
     let legacy = parent.join(LEGACY_APP_IDENTIFIER);
-    if legacy == new_root || !legacy.join(LEGACY_DB_FILE).is_file() {
+    if legacy == new_root {
         return Ok(());
     }
+    let Some(legacy_db_name) = LEGACY_DB_FILES
+        .iter()
+        .copied()
+        .find(|name| legacy.join(name).is_file())
+    else {
+        return Ok(());
+    };
 
     fs::create_dir_all(new_root).map_err(|e| e.to_string())?;
     for suffix in ["", "-wal", "-shm"] {
-        let source = legacy.join(format!("{LEGACY_DB_FILE}{suffix}"));
+        let source = legacy.join(format!("{legacy_db_name}{suffix}"));
         if source.is_file() {
             fs::copy(&source, new_root.join(format!("{DB_FILE}{suffix}")))
                 .map_err(|e| format!("could not migrate the database: {e}"))?;
@@ -1224,13 +1231,6 @@ pub fn migrate_legacy_data_dir(new_root: &Path) -> Result<(), String> {
         return Err(format!(
             "migrated database failed the integrity check: {integrity}"
         ));
-    }
-
-    if let Err(error) = fs::remove_dir_all(&legacy) {
-        eprintln!(
-            "khaoyu-board: migrated the data folder but could not remove {}: {error}",
-            legacy.display()
-        );
     }
     Ok(())
 }
@@ -1704,7 +1704,7 @@ fn backup_base_dir(app: &tauri::AppHandle, data_root: &Path) -> Result<PathBuf, 
         }
     }
     if let Ok(documents) = app.path().document_dir() {
-        let preferred = documents.join("Khaoyu Board Backups");
+        let preferred = documents.join("Tonoboard Backups");
         if fs::create_dir_all(&preferred).is_ok() {
             return Ok(preferred);
         }
@@ -1720,7 +1720,7 @@ async fn pick_backup_folder(app: tauri::AppHandle) -> Result<Option<String>, Str
     let folder = app
         .dialog()
         .file()
-        .set_title("Choose Khaoyu Board backup folder")
+        .set_title("Choose Tonoboard backup folder")
         .blocking_pick_folder();
     match folder {
         None => Ok(None),
@@ -1800,7 +1800,7 @@ fn prune_auto_backups(base: &Path, keep: usize) -> Result<usize, String> {
 
 #[tauri::command]
 fn backup_data(app: tauri::AppHandle) -> Result<String, String> {
-    backup_into(&app, "khaoyu-board-")
+    backup_into(&app, "tonoboard-")
 }
 
 #[tauri::command]
@@ -1810,7 +1810,7 @@ fn auto_backup_data(app: tauri::AppHandle) -> Result<String, String> {
     let base = backup_base_dir(&app, &root)?;
     if let Err(error) = prune_auto_backups(&base, AUTO_BACKUP_KEEP) {
         // The backup itself succeeded; pruning is best effort and must not turn it into a failure.
-        eprintln!("khaoyu-board: could not prune automatic backups: {error}");
+        eprintln!("tonoboard: could not prune automatic backups: {error}");
     }
     Ok(path)
 }
@@ -1837,7 +1837,7 @@ fn db_integrity(db: State<'_, AppDb>) -> Result<String, String> {
 #[tauri::command]
 fn stage_restore(app: tauri::AppHandle, backup_path: String) -> Result<(), String> {
     let source =
-        fs::canonicalize(&backup_path).map_err(|_| "That folder is not a Khaoyu Board backup")?;
+        fs::canonicalize(&backup_path).map_err(|_| "That folder is not a Tonoboard backup")?;
     validate_backup_database(&backup_db_path(&source)?)?;
     let marker = root_dir(&app)?.join("restore-pending.txt");
     fs::write(marker, source.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
@@ -1850,7 +1850,7 @@ fn export_board(app: tauri::AppHandle, data: String) -> Result<String, String> {
         .path()
         .document_dir()
         .map_err(|e| e.to_string())?
-        .join("Khaoyu Board");
+        .join("Tonoboard");
     fs::create_dir_all(&docs).map_err(|e| e.to_string())?;
     let file = unique_path(&docs, &format!("board-{}", now_ms()), Some("json"));
     fs::write(&file, data).map_err(|e| e.to_string())?;
@@ -1995,10 +1995,7 @@ async fn get_arette_status_cmd(app: tauri::AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn fetch_arette_full_image_cmd(
-    app: tauri::AppHandle,
-    id: String,
-) -> Result<String, String> {
+async fn fetch_arette_full_image_cmd(app: tauri::AppHandle, id: String) -> Result<String, String> {
     let root = root_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let conn = open_db_at(&root)?;
@@ -2138,7 +2135,7 @@ fn meta_image_url(html: &str) -> Option<String> {
     None
 }
 
-const PREVIEW_USER_AGENT: &str = concat!("KhaoyuBoard/", env!("CARGO_PKG_VERSION"), " link preview");
+const PREVIEW_USER_AGENT: &str = concat!("Tonoboard/", env!("CARGO_PKG_VERSION"), " link preview");
 
 /// Extract a video id from a YouTube URL. The watch page often answers a scraper with a consent or
 /// bot page instead of Open Graph tags, so the thumbnail is resolved from the id directly.
@@ -2286,7 +2283,7 @@ fn app_data_dir(app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 fn mcp_server_path(app: tauri::AppHandle) -> Result<String, String> {
-    let binary = format!("khaoyu-board-mcp{}", std::env::consts::EXE_SUFFIX);
+    let binary = format!("tonoboard-mcp{}", std::env::consts::EXE_SUFFIX);
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -2427,8 +2424,8 @@ fn capture_window(app: tauri::AppHandle) -> Result<ScreenCapture, String> {
 /// only compares versions and shows the release notes.
 #[tauri::command]
 async fn check_update() -> Result<Value, String> {
-    const UPDATE_REPO: &str = "dezuhan/khaoyu-board";
-    const USER_AGENT: &str = concat!("KhaoyuBoard/", env!("CARGO_PKG_VERSION"));
+    const UPDATE_REPO: &str = "i-am-ruff/tonoboard";
+    const USER_AGENT: &str = concat!("Tonoboard/", env!("CARGO_PKG_VERSION"));
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::limited(3))
@@ -3461,9 +3458,7 @@ static CACHED_SYSTEM_GPUS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLoc
 async fn graphics_info(db: State<'_, AppDb>) -> Result<Value, String> {
     let gpu_enabled = db.0.lock().map(|conn| gpu_enabled(&conn)).unwrap_or(true);
     let gpus = tauri::async_runtime::spawn_blocking(|| {
-        CACHED_SYSTEM_GPUS
-            .get_or_init(detect_system_gpus)
-            .clone()
+        CACHED_SYSTEM_GPUS.get_or_init(detect_system_gpus).clone()
     })
     .await
     .map_err(|error| error.to_string())?;
@@ -3474,10 +3469,10 @@ async fn graphics_info(db: State<'_, AppDb>) -> Result<Value, String> {
     }))
 }
 
-const DEEP_LINK_SCHEME: &str = "khaoyuboard";
+const DEEP_LINK_SCHEME: &str = "tonoboard";
 const DEEP_LINK_MAX_LENGTH: usize = 2048;
 
-/// Payload sent to the webview when the OS opens a `khaoyuboard://` link. Only a validated board id
+/// Payload sent to the webview when the OS opens a `tonoboard://` link. Only a validated board id
 /// or a human-readable error ever crosses the boundary; the raw URL is not forwarded.
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3505,29 +3500,29 @@ fn valid_deep_link_board_id(value: &str) -> bool {
         })
 }
 
-/// Parse `khaoyuboard://open?board=<id>` and reject everything else. Deep links can never start a
+/// Parse `tonoboard://open?board=<id>` and reject everything else. Deep links can never start a
 /// remote session, import a file or run a command; they only name a local board.
 fn parse_deep_link(raw: &str) -> DeepLinkTarget {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > DEEP_LINK_MAX_LENGTH {
-        return deep_link_error("This Khaoyu Board link is not valid.");
+        return deep_link_error("This Tonoboard link is not valid.");
     }
     let Ok(parsed) = url::Url::parse(trimmed) else {
-        return deep_link_error("This Khaoyu Board link is not a valid URL.");
+        return deep_link_error("This Tonoboard link is not a valid URL.");
     };
     if !parsed.scheme().eq_ignore_ascii_case(DEEP_LINK_SCHEME) {
-        return deep_link_error("This is not a Khaoyu Board link.");
+        return deep_link_error("This is not a Tonoboard link.");
     }
     if parsed.host_str() != Some("open") {
-        return deep_link_error("This Khaoyu Board link uses an unknown action.");
+        return deep_link_error("This Tonoboard link uses an unknown action.");
     }
     if !parsed.path().is_empty() && parsed.path() != "/" {
-        return deep_link_error("This Khaoyu Board link has an unsupported path.");
+        return deep_link_error("This Tonoboard link has an unsupported path.");
     }
     let mut board_id = None;
     for (key, value) in parsed.query_pairs() {
         if key != "board" || board_id.is_some() {
-            return deep_link_error("This Khaoyu Board link has unsupported parameters.");
+            return deep_link_error("This Tonoboard link has unsupported parameters.");
         }
         board_id = Some(value.into_owned());
     }
@@ -3536,12 +3531,12 @@ fn parse_deep_link(raw: &str) -> DeepLinkTarget {
             board_id: Some(id),
             error: None,
         },
-        Some(_) => deep_link_error("This Khaoyu Board link has an invalid board id."),
-        None => deep_link_error("This Khaoyu Board link is missing the board id."),
+        Some(_) => deep_link_error("This Tonoboard link has an invalid board id."),
+        None => deep_link_error("This Tonoboard link is missing the board id."),
     }
 }
 
-/// Return the parsed target when a command line argument names the Khaoyu Board scheme. Bare file
+/// Return the parsed target when a command line argument names the Tonoboard scheme. Bare file
 /// paths and other arguments are ignored so a normal launch never shows a deep-link error.
 fn deep_link_argument(argument: &str) -> Option<DeepLinkTarget> {
     let trimmed = argument.trim();
@@ -3601,7 +3596,7 @@ pub fn run() {
             migrate_legacy_data_dir(&new_root)?;
             let root = root_dir(app.handle())?;
             if let Err(error) = apply_pending_restore(&root) {
-                eprintln!("khaoyu-board: could not process a pending restore: {error}");
+                eprintln!("tonoboard: could not process a pending restore: {error}");
             }
             let conn = open_db(app.handle()).expect("failed to open the local SQLite database");
             let gpu = gpu_enabled(&conn);
@@ -3617,7 +3612,7 @@ pub fn run() {
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
             )
-            .title("Khaoyu Board")
+            .title("Tonoboard")
             .inner_size(1440.0, 900.0)
             .min_inner_size(900.0, 600.0)
             // Keep board zoom in the web layer. Tauri's Linux page-zoom polyfill otherwise scales
@@ -4032,23 +4027,21 @@ mod tests {
         let legacy = parent.join(LEGACY_APP_IDENTIFIER);
         fs::create_dir_all(legacy.join("assets")).expect("legacy folders");
         {
-            let conn = Connection::open(legacy.join(LEGACY_DB_FILE)).expect("legacy db");
+            let conn = Connection::open(legacy.join(LEGACY_DB_FILES[0])).expect("legacy db");
             conn.execute_batch(SCHEMA).expect("legacy schema");
             write_doc(&conn, &sample_doc("b_migrated", "Migrated", 1_700_000_000))
                 .expect("legacy board");
         }
         fs::write(legacy.join("assets").join("note.txt"), b"asset").expect("legacy asset");
 
-        // The legacy directory and the current root must have different names, otherwise the
-        // migration is a deliberate no-op when the identifiers are equal.
-        let new_root = parent.join("com.dezuhan.khaoyuboard-current");
+        let new_root = parent.join("com.tonoboard.app-current");
         migrate_legacy_data_dir(&new_root).expect("migration");
 
         assert!(new_root.join(DB_FILE).is_file());
         assert!(new_root.join("assets").join("note.txt").is_file());
         assert!(
-            !legacy.exists(),
-            "legacy folder should be removed after a clean migration"
+            legacy.exists(),
+            "legacy folder should stay intact as a non-destructive copy"
         );
         let conn = open_db_at(&new_root).expect("open migrated");
         assert!(read_doc(&conn, "b_migrated").expect("read").is_some());
@@ -4330,8 +4323,8 @@ mod tests {
     #[test]
     fn external_link_schemes_are_parsed_and_validated() {
         assert_eq!(
-            external_url_scheme("khaoyuboard://open?board=welcome").as_deref(),
-            Some("khaoyuboard")
+            external_url_scheme("tonoboard://open?board=welcome").as_deref(),
+            Some("tonoboard")
         );
         assert_eq!(
             external_url_scheme("HTTPS://example.com/page").as_deref(),
@@ -4356,7 +4349,7 @@ mod tests {
         );
         assert!(is_blocked_external_scheme("javascript"));
         assert!(is_blocked_external_scheme("DATA"));
-        assert!(!is_blocked_external_scheme("khaoyuboard"));
+        assert!(!is_blocked_external_scheme("tonoboard"));
         assert_eq!(external_url_scheme("bad scheme://x"), None);
         assert_eq!(external_url_scheme("1abc://x"), None);
         assert_eq!(external_url_scheme(""), None);
@@ -4364,11 +4357,11 @@ mod tests {
 
     #[test]
     fn deep_links_only_accept_a_local_board_id() {
-        let valid = parse_deep_link("khaoyuboard://open?board=b_vmlspxibnvr");
+        let valid = parse_deep_link("tonoboard://open?board=b_vmlspxibnvr");
         assert_eq!(valid.board_id.as_deref(), Some("b_vmlspxibnvr"));
         assert!(valid.error.is_none());
 
-        let upper = parse_deep_link("KHAOYUBOARD://open?board=b_abc123");
+        let upper = parse_deep_link("TONOBOARD://open?board=b_abc123");
         assert_eq!(upper.board_id.as_deref(), Some("b_abc123"));
 
         // Wrong scheme, wrong action, unknown/duplicate parameters and remote-session parameters
@@ -4376,49 +4369,49 @@ mod tests {
         assert!(parse_deep_link("https://open?board=b_abc123")
             .board_id
             .is_none());
-        assert!(parse_deep_link("khaoyuboard://delete?board=b_abc123")
+        assert!(parse_deep_link("tonoboard://delete?board=b_abc123")
             .board_id
             .is_none());
         assert!(
-            parse_deep_link("khaoyuboard://open?board=b_abc123&share=token")
+            parse_deep_link("tonoboard://open?board=b_abc123&share=token")
                 .board_id
                 .is_none()
         );
         assert!(
-            parse_deep_link("khaoyuboard://open?board=b_abc123&board=b_abc123")
+            parse_deep_link("tonoboard://open?board=b_abc123&board=b_abc123")
                 .board_id
                 .is_none()
         );
         assert!(
-            parse_deep_link("khaoyuboard://open?board=b_abc123&server=https://evil.example")
+            parse_deep_link("tonoboard://open?board=b_abc123&server=https://evil.example")
                 .board_id
                 .is_none()
         );
-        assert!(parse_deep_link("khaoyuboard://open?board=")
+        assert!(parse_deep_link("tonoboard://open?board=")
             .board_id
             .is_none());
-        assert!(parse_deep_link("khaoyuboard://open?board=../../etc/passwd")
+        assert!(parse_deep_link("tonoboard://open?board=../../etc/passwd")
             .board_id
             .is_none());
-        assert!(parse_deep_link("khaoyuboard://open/extra?board=b_abc123")
+        assert!(parse_deep_link("tonoboard://open/extra?board=b_abc123")
             .board_id
             .is_none());
         assert!(parse_deep_link("not a url").board_id.is_none());
         assert!(parse_deep_link("").error.is_some());
         let too_long = format!(
-            "khaoyuboard://open?board={}",
+            "tonoboard://open?board={}",
             "a".repeat(DEEP_LINK_MAX_LENGTH)
         );
         assert!(parse_deep_link(&too_long).board_id.is_none());
 
         // Only command line arguments that name our scheme are treated as deep links.
         assert_eq!(
-            deep_link_argument("khaoyuboard://open?board=b_abc123")
+            deep_link_argument("tonoboard://open?board=b_abc123")
                 .and_then(|target| target.board_id),
             Some("b_abc123".to_string())
         );
-        assert!(deep_link_argument("/usr/bin/khaoyu-board").is_none());
-        assert!(deep_link_argument("C:\\Program Files\\Khaoyu Board\\khaoyu-board.exe").is_none());
+        assert!(deep_link_argument("/usr/bin/tonoboard").is_none());
+        assert!(deep_link_argument("C:\\Program Files\\Tonoboard\\tonoboard.exe").is_none());
         assert!(deep_link_argument("--flag").is_none());
     }
 

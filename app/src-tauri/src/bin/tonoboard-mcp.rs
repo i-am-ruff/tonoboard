@@ -1,4 +1,4 @@
-// MCP (Model Context Protocol) stdio server for Khaoyu Board.
+// MCP (Model Context Protocol) stdio server for Tonoboard.
 //
 // It shares the same SQLite database and asset folder as the desktop app, so an agent can inspect
 // boards visually (via native MCP image blocks), search references, import images and reorganize
@@ -6,23 +6,23 @@
 //
 // Run it from any MCP client:
 //
-//   khaoyu-board-mcp.exe
+//   tonoboard-mcp.exe
 //
-// The database directory defaults to %APPDATA%\com.dezuhan.khaoyuboard and can be overridden with
-// the KHAOYU_BOARD_DB_DIR environment variable (used by the tests, and useful for portable setups).
+// The database directory defaults to %APPDATA%\com.tonoboard.app and can be overridden with
+// the TONOBOARD_DB_DIR (or legacy KHAOYU_BOARD_DB_DIR) environment variable.
 //
 // Transport: newline-delimited JSON-RPC 2.0 on stdin/stdout; logs go to stderr only.
 
-use khaoyu_board_lib::{
-    delete_board_tree, list_board_meta, migrate_legacy_data_dir, open_db_at, read_doc, references,
-    vision, write_doc, write_doc_checked, DB_FILE,
-};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tonoboard_lib::{
+    delete_board_tree, list_board_meta, migrate_legacy_data_dir, open_db_at, read_doc, references,
+    vision, write_doc, write_doc_checked, DB_FILE,
+};
 
 const CARD_TYPES: [&str; 17] = [
     "note", "heading", "link", "todo", "document", "comment", "table", "color", "sketch", "image",
@@ -39,9 +39,9 @@ enum ToolResponse {
 
 fn main() {
     let root = data_root();
-    if std::env::var("KHAOYU_BOARD_DB_DIR").is_err() {
+    if std::env::var("TONOBOARD_DB_DIR").is_err() && std::env::var("KHAOYU_BOARD_DB_DIR").is_err() {
         if let Err(error) = migrate_legacy_data_dir(&root) {
-            eprintln!("khaoyu-board-mcp: cannot migrate the data folder: {error}");
+            eprintln!("tonoboard-mcp: cannot migrate the data folder: {error}");
             std::process::exit(1);
         }
     }
@@ -49,14 +49,14 @@ fn main() {
         Ok(conn) => conn,
         Err(error) => {
             eprintln!(
-                "khaoyu-board-mcp: cannot open database at {}: {error}",
+                "tonoboard-mcp: cannot open database at {}: {error}",
                 root.display()
             );
             std::process::exit(1);
         }
     };
     let assets_dir = root.join("assets");
-    eprintln!("khaoyu-board-mcp: serving {}", root.join(DB_FILE).display());
+    eprintln!("tonoboard-mcp: serving {}", root.join(DB_FILE).display());
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -141,8 +141,8 @@ fn initialize_result(params: &Value) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": "khaoyu-board", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Local-first Khaoyu Board boards in SQLite with visual inspection and reference discovery. Minimize turns and tokens by batching: (1) Omit board_id (or pass 'active') on view_board/get_board/batch_edit/arrange_cards to target the user's open board without spending a turn on get_active_context. view_board returns the board image, numbered legend, selectedCardIds, and supports card_ids filtering for inspecting specific cards in one call. (2) Batch multiple reference searches into ONE search_references call via 'searches: [...]' (returns one combined numbered contact sheet). Defaults to Arette when configured. (3) Always use batch_edit for multi-card work: combine create_card, add_image_card, add_images (bulk parallel import + auto-layout + optional wrap_section), update_card, delete_card, connect_cards, and arrange_cards (with ref aliases or '$created') into ONE atomic call instead of calling single-card tools in a loop."
+        "serverInfo": { "name": "tonoboard", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": "Local-first Tonoboard boards in SQLite with visual inspection and reference discovery. Minimize turns and tokens by batching: (1) Omit board_id (or pass 'active') on view_board/get_board/batch_edit/arrange_cards to target the user's open board without spending a turn on get_active_context. view_board returns the board image, numbered legend, selectedCardIds, and supports card_ids filtering for inspecting specific cards in one call. (2) Batch multiple reference searches into ONE search_references call via 'searches: [...]' (returns one combined numbered contact sheet). Defaults to Arette when configured. (3) Always use batch_edit for multi-card work: combine create_card, add_image_card, add_images (bulk parallel import + auto-layout + optional wrap_section), update_card, delete_card, connect_cards, and arrange_cards (with ref aliases or '$created') into ONE atomic call instead of calling single-card tools in a loop."
     })
 }
 
@@ -678,10 +678,7 @@ fn tool_view_board(
     args: &Value,
 ) -> Result<ToolResponse, String> {
     let board_id = resolve_board_id(conn, args, "board_id")?;
-    let mode_str = args
-        .get("mode")
-        .and_then(Value::as_str)
-        .unwrap_or("canvas");
+    let mode_str = args.get("mode").and_then(Value::as_str).unwrap_or("canvas");
     let mode = match mode_str {
         "contact_sheet" => vision::RenderMode::ContactSheet,
         "canvas" => vision::RenderMode::Canvas,
@@ -1023,7 +1020,10 @@ fn build_reference_query(
             .unwrap_or_default(),
         avoid: optional_str(args, "avoid"),
         look: args.get("look").and_then(Value::as_f64).map(|v| v as f32),
-        variety: args.get("variety").and_then(Value::as_f64).map(|v| v as f32),
+        variety: args
+            .get("variety")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
         blend: args.get("blend").and_then(Value::as_f64).map(|v| v as f32),
         exclude: args
             .get("exclude")
@@ -1133,7 +1133,8 @@ fn load_thumbs_parallel(
                     .iter()
                     .enumerate()
                     .map(|(offset, item)| {
-                        let thumb = references::load_reference_thumbnail(client_ref, item, roots_ref);
+                        let thumb =
+                            references::load_reference_thumbnail(client_ref, item, roots_ref);
                         (start + offset + 1, thumb, item.accent_color.clone())
                     })
                     .collect::<Vec<_>>()
@@ -1201,8 +1202,9 @@ fn tool_search_references(
                 handles
                     .into_iter()
                     .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|_| ("error".into(), Err("search worker panicked".into())))
+                        h.join().unwrap_or_else(|_| {
+                            ("error".into(), Err("search worker panicked".into()))
+                        })
                     })
                     .collect()
             });
@@ -1781,15 +1783,16 @@ fn tool_batch_edit(
                 created_ids.push(new_id);
             }
             "add_images" => {
-                let sources = op
-                    .get("sources")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| format!("operation #{idx}: add_images requires 'sources' array"))?;
+                let sources = op.get("sources").and_then(Value::as_array).ok_or_else(|| {
+                    format!("operation #{idx}: add_images requires 'sources' array")
+                })?;
                 if sources.is_empty() {
                     return Err(format!("operation #{idx}: sources array must not be empty"));
                 }
                 if sources.len() > 60 {
-                    return Err(format!("operation #{idx}: add_images supports at most 60 sources per op"));
+                    return Err(format!(
+                        "operation #{idx}: add_images supports at most 60 sources per op"
+                    ));
                 }
                 let default_width = op.get("width").and_then(Value::as_f64);
                 let default_tags = op.get("tags").cloned();
@@ -1854,8 +1857,11 @@ fn tool_batch_edit(
                 // Import images concurrently across up to 6 worker threads.
                 let workers = specs.len().clamp(1, 6);
                 let chunk_size = specs.len().div_ceil(workers);
-                let mut imported_list: Vec<(usize, Result<references::ImportedImage, String>, Value)> =
-                    Vec::with_capacity(specs.len());
+                let mut imported_list: Vec<(
+                    usize,
+                    Result<references::ImportedImage, String>,
+                    Value,
+                )> = Vec::with_capacity(specs.len());
                 std::thread::scope(|scope| {
                     let mut handles = Vec::new();
                     for chunk in specs.chunks(chunk_size) {
@@ -1907,7 +1913,8 @@ fn tool_batch_edit(
 
                 let mut batch_img_ids: Vec<String> = Vec::with_capacity(imported_list.len());
                 for (s_idx, res, item_args) in imported_list {
-                    let imported = res.map_err(|e| format!("operation #{idx} source #{s_idx}: {e}"))?;
+                    let imported =
+                        res.map_err(|e| format!("operation #{idx} source #{s_idx}: {e}"))?;
                     let card = build_image_card_from_imported(&doc, &item_args, &imported);
                     let new_id = card
                         .get("id")
@@ -1954,7 +1961,9 @@ fn tool_batch_edit(
                     .and_then(Value::as_str)
                     .ok_or_else(|| format!("operation #{idx}: missing card type"))?;
                 if !CARD_TYPES.contains(&card_type) {
-                    return Err(format!("operation #{idx}: unsupported card type {card_type}"));
+                    return Err(format!(
+                        "operation #{idx}: unsupported card type {card_type}"
+                    ));
                 }
                 let mut resolved_op = op.clone();
                 if let Some(pid) = op.get("parent_id").and_then(Value::as_str) {
@@ -2298,10 +2307,7 @@ fn free_spot_near(doc: &Value, near_card_id: Option<&str>, w: f64, h: f64) -> (f
                     .filter(|c| c.get("type").and_then(Value::as_str) != Some("section"))
                     .map(|c| c.get("y").and_then(Value::as_f64).unwrap_or(120.0))
                     .fold(f64::INFINITY, f64::min);
-                (
-                    max_x + 28.0,
-                    if min_y.is_finite() { min_y } else { 120.0 },
-                )
+                (max_x + 28.0, if min_y.is_finite() { min_y } else { 120.0 })
             }
         });
 
@@ -2332,6 +2338,9 @@ fn free_spot_near(doc: &Value, near_card_id: Option<&str>, w: f64, h: f64) -> (f
 }
 
 fn data_root() -> PathBuf {
+    if let Ok(dir) = std::env::var("TONOBOARD_DB_DIR") {
+        return PathBuf::from(dir);
+    }
     if let Ok(dir) = std::env::var("KHAOYU_BOARD_DB_DIR") {
         return PathBuf::from(dir);
     }
@@ -2339,23 +2348,23 @@ fn data_root() -> PathBuf {
     // the same database on every OS.
     if cfg!(target_os = "windows") {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            return PathBuf::from(appdata).join("com.dezuhan.khaoyuboard");
+            return PathBuf::from(appdata).join("com.tonoboard.app");
         }
     }
     if cfg!(target_os = "macos") {
         if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join("Library/Application Support/com.dezuhan.khaoyuboard");
+            return PathBuf::from(home).join("Library/Application Support/com.tonoboard.app");
         }
     }
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("com.dezuhan.khaoyuboard");
+            return PathBuf::from(xdg).join("com.tonoboard.app");
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".local/share/com.dezuhan.khaoyuboard");
+        return PathBuf::from(home).join(".local/share/com.tonoboard.app");
     }
-    PathBuf::from(".").join("com.dezuhan.khaoyuboard")
+    PathBuf::from(".").join("com.tonoboard.app")
 }
 
 fn now_ms() -> i64 {

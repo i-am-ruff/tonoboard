@@ -1137,7 +1137,7 @@ async function restoreFromBackup() {
     toast("Restore is available in the desktop app");
     return;
   }
-  const path = window.prompt("Path to the Khaoyu Board backup folder:", "");
+  const path = window.prompt("Path to the Tonoboard backup folder:", "");
   if (!path) return;
   const confirmed = await confirmAction({
     title: "Restore backup?",
@@ -1150,7 +1150,7 @@ async function restoreFromBackup() {
     toast("Restoring backup. The app will restart.");
     window.setTimeout(() => bridge.restartApp(), 500);
   } catch {
-    toast("That folder is not a valid Khaoyu Board backup");
+    toast("That folder is not a valid Tonoboard backup");
   }
 }
 
@@ -1824,7 +1824,7 @@ function renderBreadcrumb() {
     }
     container.append(crumb);
   });
-  document.title = `${state.board.title || "Board"} - Khaoyu Board`;
+  document.title = `${state.board.title || "Board"} - Tonoboard`;
 }
 
 function startRenameBoard(crumb) {

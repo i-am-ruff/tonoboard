@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Khaoyu Board",
-  "version": "0.37.2",
-  "identifier": "com.dezuhan.khaoyuboard",
+  "productName": "Tonoboard",
+  "version": "0.1.0",
+  "identifier": "com.tonoboard.app",
   "build": {
     "frontendDist": "../web"
   },
@@ -20,10 +20,10 @@
     "active": true,
     "targets": ["msi", "nsis", "dmg", "deb", "appimage", "rpm"],
     "category": "Productivity",
-    "shortDescription": "Local-first visual notes and boards",
-    "longDescription": "Khaoyu Board is a local-first visual workspace with notes, boards, tables, kanban, drawings, media and nested boards stored in SQLite.",
-    "publisher": "Khaoyu Board",
-    "copyright": "Copyright 2026 Khaoyu Board",
+    "shortDescription": "Local-first visual moodboards and notes",
+    "longDescription": "Tonoboard is a local-first visual workspace for moodboards, visual references, notes, boards, tables, kanban and drawings stored in SQLite.",
+    "publisher": "Tonoboard",
+    "copyright": "Copyright 2026 Tonoboard contributors (based on Khaoyu Board)",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -35,7 +35,7 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["khaoyuboard"]
+        "schemes": ["tonoboard"]
       }
     }
   }

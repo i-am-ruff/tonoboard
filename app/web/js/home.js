@@ -246,8 +246,8 @@ async function renderHome() {
     <div class="mn-home-inner">
       <header class="mn-home-head">
         <div class="mn-home-brand">
-          <img class="mn-home-mark-img" src="./assets/khaoyu-board.svg" alt="" />
-          <h1 class="mn-home-title">Khaoyu Board</h1>
+          <img class="mn-home-mark-img" src="./assets/tonoboard.svg" alt="" />
+          <h1 class="mn-home-title">Tonoboard</h1>
         </div>
         <div class="mn-home-actions">
           <input class="ky-input mn-home-filter" id="home-filter" value="${escapeText(

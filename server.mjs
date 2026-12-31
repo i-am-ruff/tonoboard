@@ -1,4 +1,4 @@
-// Local web host for Khaoyu Board. Serves the same frontend and backs it with the same SQLite
+// Local web host for Tonoboard. Serves the same frontend and backs it with the same SQLite
 // database and asset folder the desktop app uses, over a small JSON command bridge.
 import http from "node:http";
 import fs from "node:fs";
@@ -16,9 +16,9 @@ const DISPLAY_HOST = BIND_HOST === "0.0.0.0" || BIND_HOST === "::" ? "127.0.0.1"
 const PORT = Number(process.env.KHAOYU_WEB_PORT || process.env.PORT || 1430);
 const PUBLIC_URL = String(process.env.KHAOYU_WEB_PUBLIC_URL || "").replace(/\/+$/, "");
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
-const DB_FILE = "khaoyu-board.db";
+const DB_FILE = "tonoboard.db";
 const MAX_ASSET_BYTES = 100 * 1024 * 1024;
-const UPDATE_REPO = "dezuhan/khaoyu-board";
+const UPDATE_REPO = "i-am-ruff/tonoboard";
 const BLOCKED_EXTENSIONS = new Set([
   "exe", "msi", "bat", "cmd", "ps1", "scr", "com", "dll", "jar", "vbs", "js", "lnk",
 ]);
@@ -37,19 +37,20 @@ const HISTORY_PAGE_SIZE = 20;
 const HISTORY_MAX_PAGE_SIZE = 100;
 
 function defaultDataDir() {
-  if (process.env.APPDATA) return path.join(process.env.APPDATA, "com.dezuhan.khaoyuboard");
+  if (process.env.APPDATA) return path.join(process.env.APPDATA, "com.tonoboard.app");
   if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Application Support", "com.dezuhan.khaoyuboard");
+    return path.join(os.homedir(), "Library", "Application Support", "com.tonoboard.app");
   }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "com.dezuhan.khaoyuboard");
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "com.tonoboard.app");
 }
 
-const DATA_DIR = process.env.KHAOYU_BOARD_DB_DIR || defaultDataDir();
+const DATA_DIR = process.env.TONOBOARD_DB_DIR || process.env.KHAOYU_BOARD_DB_DIR || defaultDataDir();
 const DB_PATH = path.join(DATA_DIR, DB_FILE);
 const ASSETS_DIR = path.join(DATA_DIR, "assets");
 const BACKUP_DIR =
+  process.env.TONOBOARD_BACKUP_DIR ||
   process.env.KHAOYU_BOARD_BACKUP_DIR ||
-  path.join(os.homedir(), "Documents", "Khaoyu Board Backups");
+  path.join(os.homedir(), "Documents", "Tonoboard Backups");
 fs.mkdirSync(ASSETS_DIR, { recursive: true });
 
 const db = new DatabaseSync(DB_PATH);
@@ -913,9 +914,9 @@ function copyDir(source, destination) {
 
 function backupData() {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  let target = path.join(BACKUP_DIR, `khaoyu-board-${Date.now()}`);
+  let target = path.join(BACKUP_DIR, `tonoboard-${Date.now()}`);
   let counter = 1;
-  while (fs.existsSync(target)) target = path.join(BACKUP_DIR, `khaoyu-board-${Date.now()}-${counter++}`);
+  while (fs.existsSync(target)) target = path.join(BACKUP_DIR, `tonoboard-${Date.now()}-${counter++}`);
   fs.mkdirSync(target, { recursive: true });
   const quoted = path.join(target, DB_FILE).replace(/'/g, "''");
   db.exec(`VACUUM INTO '${quoted}'`);
@@ -980,7 +981,7 @@ async function downloadPreviewImage(imageUrl) {
   const image = await fetch(imageUrl, {
     redirect: "follow",
     signal: AbortSignal.timeout(8000),
-    headers: { "user-agent": `KhaoyuBoard/${VERSION} link preview` },
+    headers: { "user-agent": `Tonoboard/${VERSION} link preview` },
   });
   if (!image.ok) return null;
   const mime = String(image.headers.get("content-type") || "image/png").split(";")[0];
@@ -1005,7 +1006,7 @@ async function fetchLinkPreview(url) {
   const page = await fetch(parsed, {
     redirect: "follow",
     signal: AbortSignal.timeout(8000),
-    headers: { "user-agent": `KhaoyuBoard/${VERSION} link preview` },
+    headers: { "user-agent": `Tonoboard/${VERSION} link preview` },
   });
   if (!page.ok) return null;
   if (blockedPreviewHost(new URL(page.url).hostname)) return null;
@@ -1024,7 +1025,7 @@ async function checkUpdate() {
   const response = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
     signal: AbortSignal.timeout(8000),
     headers: {
-      "user-agent": `KhaoyuBoard/${VERSION}`,
+      "user-agent": `Tonoboard/${VERSION}`,
       accept: "application/vnd.github+json",
     },
   });
@@ -1692,7 +1693,7 @@ const server = http.createServer(async (request, response) => {
       response.writeHead(200, {
         "Content-Type": "application/zip",
         "Content-Length": stat.size,
-        "Content-Disposition": `attachment; filename="khaoyu-board-${Date.now()}.zip"`,
+        "Content-Disposition": `attachment; filename="tonoboard-${Date.now()}.zip"`,
         "Cache-Control": "no-store",
       });
       const stream = fs.createReadStream(archive);
@@ -1806,7 +1807,7 @@ primeBoardVersions();
 const boardWatcher = watchBoards();
 
 server.listen(PORT, BIND_HOST, () => {
-  console.log(`Khaoyu Board web: ${LOCAL_URL}`);
+  console.log(`Tonoboard web: ${LOCAL_URL}`);
   for (const url of REACHABLE_URLS) {
     if (url !== LOCAL_URL) console.log(`LAN URL:         ${url}`);
   }

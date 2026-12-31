@@ -91,7 +91,8 @@ pub fn load_image_source(src: &str, allowed_roots: &[&Path]) -> Result<DynamicIm
         return Err("only base64 raster data URIs can be decoded".into());
     }
     let path = Path::new(trimmed);
-    let canonical = fs::canonicalize(path).map_err(|error| format!("cannot read image: {error}"))?;
+    let canonical =
+        fs::canonicalize(path).map_err(|error| format!("cannot read image: {error}"))?;
     if !allowed_roots.is_empty() {
         let allowed = allowed_roots.iter().any(|root| {
             fs::canonicalize(root)
@@ -290,8 +291,9 @@ pub fn analyze_dynamic_image(img: &DynamicImage) -> ImageAnalysis {
             for y in (qy * 24)..((qy + 1) * 24) {
                 for x in (qx * 24)..((qx + 1) * 24) {
                     let p = small.get_pixel(x, y).0;
-                    let y_val = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32)
-                        / 255.0;
+                    let y_val =
+                        (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32)
+                            / 255.0;
                     q_sum += y_val;
                     q_sq += y_val * y_val;
                     count += 1.0;
@@ -506,7 +508,12 @@ pub fn blend_analyses(list: &[ImageAnalysis]) -> Option<ImageAnalysis> {
     for v in &mut sig {
         *v /= n;
     }
-    let hue_norm = sig[0..12].iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-5);
+    let hue_norm = sig[0..12]
+        .iter()
+        .map(|v| v * v)
+        .sum::<f32>()
+        .sqrt()
+        .max(1e-5);
     for v in &mut sig[0..12] {
         *v /= hue_norm;
     }
@@ -609,12 +616,8 @@ pub fn encode_image_for_mcp(img: &DynamicImage, max_px: u32) -> Result<EncodedIm
         img.clone()
     };
     let (rw, rh) = resized.dimensions();
-    let has_alpha = resized.color().has_alpha()
-        && resized
-            .to_rgba8()
-            .pixels()
-            .step_by(7)
-            .any(|p| p.0[3] < 250);
+    let has_alpha =
+        resized.color().has_alpha() && resized.to_rgba8().pixels().step_by(7).any(|p| p.0[3] < 250);
 
     let mut out = Cursor::new(Vec::new());
     let mime_type = if has_alpha {
@@ -786,7 +789,13 @@ fn render_board_canvas(
         let number = idx + 1;
         let card_palette = paint_card_tile(&mut canvas, card, px, py, pw, ph, assets_dir);
         let badge_scale = if pw >= 80 && ph >= 52 { 2 } else { 1 };
-        draw_badge(&mut canvas, px + 4, py + 4, &format!("#{number}"), badge_scale);
+        draw_badge(
+            &mut canvas,
+            px + 4,
+            py + 4,
+            &format!("#{number}"),
+            badge_scale,
+        );
         legend.push(legend_entry(number, card, card_palette));
     }
 
@@ -836,7 +845,14 @@ pub fn render_reference_contact_sheet(
         if let Some(img) = maybe_img {
             blit_cover(&mut canvas, img, x0, y0, cell_w, cell_h, None);
         }
-        stroke_rect(&mut canvas, x0, y0, cell_w, cell_h, Rgba([85, 89, 100, 255]));
+        stroke_rect(
+            &mut canvas,
+            x0,
+            y0,
+            cell_w,
+            cell_h,
+            Rgba([85, 89, 100, 255]),
+        );
         draw_badge(&mut canvas, x0 + 6, y0 + 6, &format!("#{index}"), 2);
     }
     encode_image_for_mcp(&DynamicImage::ImageRgba8(canvas), target_w)
@@ -894,7 +910,14 @@ fn paint_card_tile(
             }
             fill_rect(canvas, x0, y0, w, h, Rgba([34, 35, 40, 255]));
             let swatch_h = (h * 3 / 4).max(8);
-            fill_rect(canvas, x0 + 3, y0 + 3, w.saturating_sub(6), swatch_h.saturating_sub(3), swatch);
+            fill_rect(
+                canvas,
+                x0 + 3,
+                y0 + 3,
+                w.saturating_sub(6),
+                swatch_h.saturating_sub(3),
+                swatch,
+            );
             stroke_rect(canvas, x0, y0, w, h, Rgba([92, 96, 108, 255]));
         }
         "section" => {
@@ -929,7 +952,14 @@ fn paint_card_tile(
             // Miniature text bars so notes/docs/todos read clearly.
             if w >= 36 && h >= 26 {
                 let bar_w = w.saturating_sub(16).min(120);
-                fill_rect(canvas, x0 + 8, y0 + (h as i32) / 2, bar_w * 3 / 4, 3, Rgba([140, 144, 156, 255]));
+                fill_rect(
+                    canvas,
+                    x0 + 8,
+                    y0 + (h as i32) / 2,
+                    bar_w * 3 / 4,
+                    3,
+                    Rgba([140, 144, 156, 255]),
+                );
                 if h >= 42 {
                     fill_rect(
                         canvas,
@@ -959,20 +989,42 @@ fn blit_cover(
         return;
     }
     let cropped = if let Some(c) = crop {
-        let cx = c.get("x").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 0.99);
-        let cy = c.get("y").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 0.99);
-        let cw = c.get("w").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.01, 1.0 - cx);
-        let ch = c.get("h").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.01, 1.0 - cy);
+        let cx = c
+            .get("x")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 0.99);
+        let cy = c
+            .get("y")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 0.99);
+        let cw = c
+            .get("w")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0)
+            .clamp(0.01, 1.0 - cx);
+        let ch = c
+            .get("h")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0)
+            .clamp(0.01, 1.0 - cy);
         let (sw, sh) = src_img.dimensions();
         let rx = (cx * sw as f64).round() as u32;
         let ry = (cy * sh as f64).round() as u32;
-        let rw = ((cw * sw as f64).round() as u32).max(1).min(sw.saturating_sub(rx));
-        let rh = ((ch * sh as f64).round() as u32).max(1).min(sh.saturating_sub(ry));
+        let rw = ((cw * sw as f64).round() as u32)
+            .max(1)
+            .min(sw.saturating_sub(rx));
+        let rh = ((ch * sh as f64).round() as u32)
+            .max(1)
+            .min(sh.saturating_sub(ry));
         src_img.crop_imm(rx, ry, rw, rh)
     } else {
         src_img.clone()
     };
-    let fitted = cropped.resize_to_fill(dst_w, dst_h, FilterType::Triangle).to_rgba8();
+    let fitted = cropped
+        .resize_to_fill(dst_w, dst_h, FilterType::Triangle)
+        .to_rgba8();
     let (cw, ch) = canvas.dimensions();
     for dy in 0..dst_h {
         let ty = y0 + dy as i32;
@@ -1074,45 +1126,123 @@ fn draw_badge(canvas: &mut RgbaImage, x: i32, y: i32, text: &str, scale: u32) {
 
 fn glyph_5x7(ch: char) -> [u8; 7] {
     match ch {
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-        '#' => [0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010],
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-        'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
-        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
-        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
-        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        '#' => [
+            0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010,
+        ],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+        ],
+        'D' => [
+            0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100,
+        ],
         _ => [0b00000; 7],
     }
 }
@@ -1220,7 +1350,11 @@ fn z_order_key(card: &Value, by_id: &HashMap<&str, &Value>) -> i64 {
                 break;
             }
         }
-        let ord = card.get("order").and_then(Value::as_i64).unwrap_or(0).clamp(0, 499);
+        let ord = card
+            .get("order")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .clamp(0, 499);
         return root_z * 1000 + if depth <= 1 { 1 + ord } else { 500 + ord };
     }
     z * 1000
@@ -1229,8 +1363,16 @@ fn z_order_key(card: &Value, by_id: &HashMap<&str, &Value>) -> i64 {
 fn card_rect(card: &Value) -> (f64, f64, f64, f64) {
     let x = card.get("x").and_then(Value::as_f64).unwrap_or(0.0);
     let y = card.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-    let w = card.get("w").and_then(Value::as_f64).unwrap_or(260.0).max(1.0);
-    let h = card.get("h").and_then(Value::as_f64).unwrap_or(120.0).max(1.0);
+    let w = card
+        .get("w")
+        .and_then(Value::as_f64)
+        .unwrap_or(260.0)
+        .max(1.0);
+    let h = card
+        .get("h")
+        .and_then(Value::as_f64)
+        .unwrap_or(120.0)
+        .max(1.0);
     (x, y, w, h)
 }
 
@@ -1330,21 +1472,12 @@ mod tests {
 
     #[test]
     fn analyzes_palette_and_visual_similarity() {
-        let dark_teal = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
-            120,
-            80,
-            Rgba([28, 64, 78, 255]),
-        ));
-        let dark_blue = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
-            120,
-            80,
-            Rgba([30, 58, 86, 255]),
-        ));
-        let bright_pink = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
-            80,
-            120,
-            Rgba([245, 160, 210, 255]),
-        ));
+        let dark_teal =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(120, 80, Rgba([28, 64, 78, 255])));
+        let dark_blue =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(120, 80, Rgba([30, 58, 86, 255])));
+        let bright_pink =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(80, 120, Rgba([245, 160, 210, 255])));
 
         let a = analyze_dynamic_image(&dark_teal);
         let b = analyze_dynamic_image(&dark_blue);

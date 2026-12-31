@@ -1,5 +1,5 @@
 // Shared visual reference discovery, local library indexing and safe image import.
-// Used by both the desktop Tauri Inspiration Plaque and the khaoyu-board-mcp server.
+// Used by both the desktop Tauri Inspiration panel and the tonoboard-mcp server.
 
 use crate::vision::{self, ImageAnalysis};
 use crate::{blocked_preview_host, now_ms, read_doc, validate_asset_name, MAX_ASSET_BYTES};
@@ -15,7 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
 
-const REF_USER_AGENT: &str = concat!("KhaoyuBoard/", env!("CARGO_PKG_VERSION"), " reference-discovery");
+const REF_USER_AGENT: &str = concat!(
+    "Tonoboard/",
+    env!("CARGO_PKG_VERSION"),
+    " reference-discovery"
+);
 const MAX_REMOTE_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 const MAX_THUMB_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LOCAL_FILES_PER_FOLDER: usize = 600;
@@ -193,7 +197,10 @@ pub fn add_reference_folder(conn: &Connection, folder: &str) -> Result<Vec<Strin
     }
     let normalized = canonical.to_string_lossy().to_string();
     let mut folders = list_reference_folders(conn)?;
-    if !folders.iter().any(|entry| entry.eq_ignore_ascii_case(&normalized)) {
+    if !folders
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(&normalized))
+    {
         folders.push(normalized);
         let serialized = serde_json::to_string(&folders).map_err(|e| e.to_string())?;
         set_meta_value(conn, META_REF_FOLDERS, &serialized)?;
@@ -378,7 +385,8 @@ fn file_mtime_ms(path: &Path) -> i64 {
 /// Analyze a local image file with SQLite caching keyed by canonical path + mtime.
 pub fn analyze_cached(conn: &Connection, path: &Path) -> Result<ImageAnalysis, String> {
     ensure_reference_tables(conn)?;
-    let canonical = fs::canonicalize(path).map_err(|error| format!("cannot access image: {error}"))?;
+    let canonical =
+        fs::canonicalize(path).map_err(|error| format!("cannot access image: {error}"))?;
     let key = canonical.to_string_lossy().to_string();
     let mtime = file_mtime_ms(&canonical);
 
@@ -463,7 +471,14 @@ pub fn fetch_remote_image_bytes(
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .map(|value| value.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        });
     let bytes = response
         .bytes()
         .map_err(|error| format!("could not read image body: {error}"))?;
@@ -809,7 +824,12 @@ pub fn search_references(
         })
         .collect();
     if analyses.is_empty() {
-        if let Some(seed_url) = req.seed_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(seed_url) = req
+            .seed_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if seed_url.starts_with("data:") {
                 if let Ok(img) = vision::load_image_source(seed_url, &[]) {
                     analyses.push(vision::analyze_dynamic_image(&img));
@@ -871,7 +891,11 @@ pub fn search_references(
         let base_url = get_arette_url(conn);
         let helper_url = get_arette_helper_url(conn);
         let token = get_arette_token(conn);
-        let text = if explicit_query { raw_query.as_str() } else { "" };
+        let text = if explicit_query {
+            raw_query.as_str()
+        } else {
+            ""
+        };
         let arette_res = search_arette(
             conn,
             &base_url,
@@ -903,18 +927,14 @@ pub fn search_references(
     let want_local = source == "local" || is_blended;
     let want_pexels = pexels_key.is_some()
         && (source == "pexels" || source == "openverse" || source == "photos" || is_blended);
-    let want_wallhaven = source == "wallhaven"
-        || source == "openverse"
-        || source == "photos"
-        || is_blended;
+    let want_wallhaven =
+        source == "wallhaven" || source == "openverse" || source == "photos" || is_blended;
     // In blended "More like this", only query Are.na when we have an actual Are.na block/channel
     // or user-supplied semantic text/tags (never feed a guessed 2-word HSL label into Are.na
     // channel title search, which causes off-vibe keyword collisions).
     let want_arena = source == "arena"
         || (is_blended
-            && (!arena_block_ids.is_empty()
-                || arena_channel_slug.is_some()
-                || has_semantic_text));
+            && (!arena_block_ids.is_empty() || arena_channel_slug.is_some() || has_semantic_text));
     let want_museum = source == "museum" || source == "artic" || is_blended;
     let want_openverse = source == "openverse"
         || source == "photos"
@@ -922,7 +942,11 @@ pub fn search_references(
 
     // 1. Local visual similarity (folders + other Khaoyu boards) — instant, 100% offline.
     if want_local {
-        let local_limit = if source == "local" { limit } else { (limit / 2).max(6) };
+        let local_limit = if source == "local" {
+            limit
+        } else {
+            (limit / 2).max(6)
+        };
         match search_local_library(
             conn,
             assets_dir,
@@ -930,7 +954,11 @@ pub fn search_references(
             req.seed_board_id.as_deref(),
             &seed_paths,
             seed_analysis.as_ref(),
-            if has_semantic_text { &effective_query } else { "" },
+            if has_semantic_text {
+                &effective_query
+            } else {
+                ""
+            },
             local_limit,
         ) {
             Ok(found) => {
@@ -946,8 +974,7 @@ pub fn search_references(
         }
     }
 
-    let needs_http =
-        want_pexels || want_wallhaven || want_arena || want_museum || want_openverse;
+    let needs_http = want_pexels || want_wallhaven || want_arena || want_museum || want_openverse;
     if needs_http {
         let client = build_http_client(9)?;
 
@@ -972,8 +999,14 @@ pub fn search_references(
                     .filter(|a| a.avg_sat >= 0.12)
                     .and_then(|a| a.palette.first())
                     .map(String::as_str);
-                match search_pexels(&client, key, &pexels_query, color_hex, seed_aspect, pexels_limit)
-                {
+                match search_pexels(
+                    &client,
+                    key,
+                    &pexels_query,
+                    color_hex,
+                    seed_aspect,
+                    pexels_limit,
+                ) {
                     Ok(items) => {
                         if !items.is_empty() {
                             sources_used.push("pexels".into());
@@ -1160,7 +1193,14 @@ pub fn search_references(
     let present_sources: HashSet<&str> = items.iter().map(|i| i.source.as_str()).collect();
     if !present_sources.is_empty() {
         let mut ordered = Vec::new();
-        for name in ["local", "pexels", "wallhaven", "arena", "museum", "openverse"] {
+        for name in [
+            "local",
+            "pexels",
+            "wallhaven",
+            "arena",
+            "museum",
+            "openverse",
+        ] {
             if present_sources.contains(name) {
                 ordered.push(name.to_string());
             }
@@ -1373,10 +1413,7 @@ fn parse_arena_channel_slug(input: &str) -> Option<String> {
     if host != "are.na" && host != "www.are.na" {
         return None;
     }
-    let segments: Vec<&str> = parsed
-        .path_segments()?
-        .filter(|s| !s.is_empty())
-        .collect();
+    let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
     if segments.len() >= 2 && segments[0] != "block" {
         return Some(segments[1].to_string());
     }
@@ -1446,7 +1483,8 @@ fn search_local_library(
                 }
                 if let Ok(card) = serde_json::from_str::<Value>(&row.0) {
                     if let Some(src) = card.get("src").and_then(Value::as_str) {
-                        if !src.is_empty() && !src.starts_with("http") && !src.starts_with("data:") {
+                        if !src.is_empty() && !src.starts_with("http") && !src.starts_with("data:")
+                        {
                             if let Ok(canon) = fs::canonicalize(src) {
                                 if assets_dir.exists() && seen_paths.insert(canon.clone()) {
                                     let caption = card
@@ -1552,7 +1590,8 @@ fn search_local_library(
         }
 
         let hash = simple_hash(&key);
-        let thumb_url = ensure_local_thumbnail(assets_dir, &path, &hash, mtime).unwrap_or_else(|| key.clone());
+        let thumb_url =
+            ensure_local_thumbnail(assets_dir, &path, &hash, mtime).unwrap_or_else(|| key.clone());
         let sig = analysis.as_ref().map(|a| a.signature.clone());
         let item = ReferenceItem {
             id: format!("local:{hash}"),
@@ -1635,7 +1674,12 @@ fn simple_hash(input: &str) -> String {
 /// Generate and cache a lightweight 320px JPEG thumbnail inside `<data_root>/ref-thumbs/` for
 /// images living outside `assets/` (user reference folders). Keeps Tauri's `$APPDATA/**` asset
 /// scope intact while keeping masonry scrolling fast even on large source PNGs.
-fn ensure_local_thumbnail(assets_dir: &Path, source: &Path, hash: &str, mtime: i64) -> Option<String> {
+fn ensure_local_thumbnail(
+    assets_dir: &Path,
+    source: &Path,
+    hash: &str,
+    mtime: i64,
+) -> Option<String> {
     if let Ok(canon_assets) = fs::canonicalize(assets_dir) {
         if source.starts_with(&canon_assets) {
             return Some(source.to_string_lossy().to_string());
@@ -1650,7 +1694,9 @@ fn ensure_local_thumbnail(assets_dir: &Path, source: &Path, hash: &str, mtime: i
     }
     let bytes = fs::read(source).ok()?;
     let decoded = vision::decode_image_bytes(&bytes).ok()?;
-    let resized = decoded.resize(360, 360, image::imageops::FilterType::Triangle).to_rgb8();
+    let resized = decoded
+        .resize(360, 360, image::imageops::FilterType::Triangle)
+        .to_rgb8();
     let (rw, rh) = resized.dimensions();
     let mut out = Vec::new();
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
@@ -1694,14 +1740,24 @@ fn parse_arena_v3_image_block(
         .get("small")
         .and_then(|s| s.get("src"))
         .and_then(Value::as_str)
-        .or_else(|| image.get("medium").and_then(|m| m.get("src")).and_then(Value::as_str))
+        .or_else(|| {
+            image
+                .get("medium")
+                .and_then(|m| m.get("src"))
+                .and_then(Value::as_str)
+        })
         .or_else(|| image.get("src").and_then(Value::as_str))?
         .to_string();
     let image_url = image
         .get("medium")
         .and_then(|m| m.get("src"))
         .and_then(Value::as_str)
-        .or_else(|| image.get("large").and_then(|l| l.get("src")).and_then(Value::as_str))
+        .or_else(|| {
+            image
+                .get("large")
+                .and_then(|l| l.get("src"))
+                .and_then(Value::as_str)
+        })
         .or_else(|| image.get("src").and_then(Value::as_str))
         .unwrap_or(&thumb_url)
         .to_string();
@@ -1726,13 +1782,17 @@ fn parse_arena_v3_image_block(
         .and_then(Value::as_str)
         .map(String::from);
     let width = image.get("width").and_then(Value::as_u64).map(|v| v as u32);
-    let height = image.get("height").and_then(Value::as_u64).map(|v| v as u32);
-    let aspect = image.get("aspect_ratio").and_then(Value::as_f64).or_else(|| {
-        match (width, height) {
+    let height = image
+        .get("height")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32);
+    let aspect = image
+        .get("aspect_ratio")
+        .and_then(Value::as_f64)
+        .or_else(|| match (width, height) {
             (Some(w), Some(h)) if h > 0 => Some(w as f64 / h as f64),
             _ => None,
-        }
-    });
+        });
 
     Some(ReferenceItem {
         id: format!("arena:{id}"),
@@ -1749,7 +1809,9 @@ fn parse_arena_v3_image_block(
         arena_block_id: Some(id),
         arena_channel_slug: channel_slug.map(String::from),
         arena_channel_title: channel_title.map(String::from),
-        tags: channel_title.map(|t| vec![t.to_string()]).unwrap_or_default(),
+        tags: channel_title
+            .map(|t| vec![t.to_string()])
+            .unwrap_or_default(),
         accent_color: None,
         colours: Vec::new(),
         local_path: None,
@@ -1774,7 +1836,9 @@ fn fetch_arena_v3_channel_images(
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(|block| parse_arena_v3_image_block(block, Some(slug), channel_title, None))
+                .filter_map(|block| {
+                    parse_arena_v3_image_block(block, Some(slug), channel_title, None)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -1875,8 +1939,8 @@ fn search_arena_v3(
     // Mode 3: Authenticated Are.na v3 native search when a Personal Access Token is configured.
     if let Some(tok) = token {
         if !tok.is_empty() && !query.trim().is_empty() {
-            let mut url = reqwest::Url::parse("https://api.are.na/v3/search")
-                .map_err(|e| e.to_string())?;
+            let mut url =
+                reqwest::Url::parse("https://api.are.na/v3/search").map_err(|e| e.to_string())?;
             url.query_pairs_mut()
                 .append_pair("query", query)
                 .append_pair("type", "Image")
@@ -1906,8 +1970,8 @@ fn search_arena_v3(
         return Ok(Vec::new());
     }
 
-    let mut search_url = reqwest::Url::parse("https://api.are.na/v2/search/channels")
-        .map_err(|e| e.to_string())?;
+    let mut search_url =
+        reqwest::Url::parse("https://api.are.na/v2/search/channels").map_err(|e| e.to_string())?;
     search_url
         .query_pairs_mut()
         .append_pair("q", trimmed_q)
@@ -2023,7 +2087,9 @@ fn wallhaven_colors_for_seed(analysis: &ImageAnalysis) -> Vec<&'static str> {
         if let Some(rgb) = parse_hex_rgb(hex) {
             let code = nearest_wallhaven_hex(rgb);
             // Skip pure black/white as primary color filter when the image has richer tones.
-            if (code == "000000" || code == "ffffff") && analysis.avg_sat > 0.12 && picked.is_empty()
+            if (code == "000000" || code == "ffffff")
+                && analysis.avg_sat > 0.12
+                && picked.is_empty()
             {
                 continue;
             }
@@ -2077,8 +2143,20 @@ fn wallhaven_subject_from_hsl(analysis: &ImageAnalysis) -> &'static str {
         0..=22 | 336..=360 => "sunset",
         23..=55 => "landscape",
         56..=154 => "forest",
-        155..=210 => if luma < 0.50 { "sea" } else { "ocean" },
-        211..=255 => if luma < 0.45 { "night" } else { "sky" },
+        155..=210 => {
+            if luma < 0.50 {
+                "sea"
+            } else {
+                "ocean"
+            }
+        }
+        211..=255 => {
+            if luma < 0.45 {
+                "night"
+            } else {
+                "sky"
+            }
+        }
         256..=335 => "night",
         _ => "landscape",
     }
@@ -2091,8 +2169,8 @@ fn fetch_wallhaven_query(
     ratio: Option<&str>,
     sorting: &str,
 ) -> Result<Vec<ReferenceItem>, String> {
-    let mut url = reqwest::Url::parse("https://wallhaven.cc/api/v1/search")
-        .map_err(|e| e.to_string())?;
+    let mut url =
+        reqwest::Url::parse("https://wallhaven.cc/api/v1/search").map_err(|e| e.to_string())?;
     {
         let mut pairs = url.query_pairs_mut();
         if let Some(q_val) = q.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2162,10 +2240,7 @@ fn fetch_wallhaven_query(
                 title: res_label,
                 thumb_url,
                 image_url: image_url.to_string(),
-                source_url: entry
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(String::from),
+                source_url: entry.get("url").and_then(Value::as_str).map(String::from),
                 creator: Some("Wallhaven".into()),
                 width,
                 height,
@@ -2211,8 +2286,7 @@ fn search_wallhaven(
         } else {
             format!("{q} -anime -digital -illustration")
         };
-        let color_opt = seed_analysis
-            .and_then(|a| wallhaven_colors_for_seed(a).into_iter().next());
+        let color_opt = seed_analysis.and_then(|a| wallhaven_colors_for_seed(a).into_iter().next());
         let first = fetch_wallhaven_query(client, Some(&filtered_q), color_opt, None, "relevance")?;
         for item in first {
             if seen.insert(item.id.clone()) {
@@ -2238,7 +2312,9 @@ fn search_wallhaven(
         let q1 = "photography -anime -digital -illustration";
         let q2 = format!("{subject} -anime -digital -illustration");
 
-        if let Ok(batch1) = fetch_wallhaven_query(client, Some(q1), primary, portrait_ratio, "favorites") {
+        if let Ok(batch1) =
+            fetch_wallhaven_query(client, Some(q1), primary, portrait_ratio, "favorites")
+        {
             for item in batch1 {
                 if seen.insert(item.id.clone()) {
                     collected.push(item);
@@ -2284,11 +2360,41 @@ fn photo_mood_query(hsl: [u16; 3], analysis: &ImageAnalysis) -> String {
         };
     }
     match h {
-        0..=22 | 336..=360 => if luma < 0.45 { "moody crimson sunset" } else { "warm sunset silhouette" },
-        23..=55 => if luma < 0.48 { "golden field overcast" } else { "golden hour landscape" },
-        56..=154 => if luma < 0.45 { "dark misty forest" } else { "atmospheric nature" },
-        155..=210 => if luma < 0.48 { "moody ocean twilight" } else { "coastal mist" },
-        211..=255 => if luma < 0.45 { "blue hour twilight" } else { "overcast horizon" },
+        0..=22 | 336..=360 => {
+            if luma < 0.45 {
+                "moody crimson sunset"
+            } else {
+                "warm sunset silhouette"
+            }
+        }
+        23..=55 => {
+            if luma < 0.48 {
+                "golden field overcast"
+            } else {
+                "golden hour landscape"
+            }
+        }
+        56..=154 => {
+            if luma < 0.45 {
+                "dark misty forest"
+            } else {
+                "atmospheric nature"
+            }
+        }
+        155..=210 => {
+            if luma < 0.48 {
+                "moody ocean twilight"
+            } else {
+                "coastal mist"
+            }
+        }
+        211..=255 => {
+            if luma < 0.45 {
+                "blue hour twilight"
+            } else {
+                "overcast horizon"
+            }
+        }
         256..=335 => "twilight dusk sky",
         _ => "atmospheric landscape",
     }
@@ -2303,8 +2409,8 @@ fn search_pexels(
     aspect: Option<f64>,
     limit: usize,
 ) -> Result<Vec<ReferenceItem>, String> {
-    let mut url = reqwest::Url::parse("https://api.pexels.com/v1/search")
-        .map_err(|e| e.to_string())?;
+    let mut url =
+        reqwest::Url::parse("https://api.pexels.com/v1/search").map_err(|e| e.to_string())?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("query", query.trim());
@@ -2357,7 +2463,10 @@ fn search_pexels(
                 .and_then(Value::as_str)
                 .unwrap_or(thumb_url);
             let width = entry.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = entry.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let height = entry
+                .get("height")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
             let item_aspect = match (width, height) {
                 (Some(w), Some(h)) if h > 0 => {
                     Some((w as f64 / h as f64 * 1000.0).round() / 1000.0)
@@ -2377,10 +2486,7 @@ fn search_pexels(
                 title,
                 thumb_url: thumb_url.to_string(),
                 image_url: image_url.to_string(),
-                source_url: entry
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(String::from),
+                source_url: entry.get("url").and_then(Value::as_str).map(String::from),
                 creator: entry
                     .get("photographer")
                     .and_then(Value::as_str)
@@ -2430,7 +2536,13 @@ fn museum_keyword_from_hsl(hsl: [u16; 3], analysis: Option<&ImageAnalysis>) -> &
         23..=55 => "field",
         56..=155 => "forest",
         156..=205 => "sea",
-        206..=255 => if luma < 0.45 { "twilight" } else { "coast" },
+        206..=255 => {
+            if luma < 0.45 {
+                "twilight"
+            } else {
+                "coast"
+            }
+        }
         256..=335 => "dusk",
         _ => "landscape",
     }
@@ -2449,12 +2561,48 @@ fn mood_query_from_hsl(hsl: [u16; 3], analysis: Option<&ImageAnalysis>) -> Strin
         return "misty overcast landscape".into();
     }
     let hue_term = match h {
-        0..=22 | 336..=360 => if luma < 0.4 { "crimson dusk" } else { "warm sunset" },
-        23..=55 => if luma < 0.45 { "amber dusk" } else { "golden light" },
-        56..=155 => if luma < 0.45 { "deep forest" } else { "botanical nature" },
-        156..=205 => if luma < 0.45 { "twilight sea" } else { "coastal mist" },
-        206..=255 => if luma < 0.45 { "blue twilight" } else { "overcast sky" },
-        256..=335 => if luma < 0.45 { "violet night" } else { "pastel dusk" },
+        0..=22 | 336..=360 => {
+            if luma < 0.4 {
+                "crimson dusk"
+            } else {
+                "warm sunset"
+            }
+        }
+        23..=55 => {
+            if luma < 0.45 {
+                "amber dusk"
+            } else {
+                "golden light"
+            }
+        }
+        56..=155 => {
+            if luma < 0.45 {
+                "deep forest"
+            } else {
+                "botanical nature"
+            }
+        }
+        156..=205 => {
+            if luma < 0.45 {
+                "twilight sea"
+            } else {
+                "coastal mist"
+            }
+        }
+        206..=255 => {
+            if luma < 0.45 {
+                "blue twilight"
+            } else {
+                "overcast sky"
+            }
+        }
+        256..=335 => {
+            if luma < 0.45 {
+                "violet night"
+            } else {
+                "pastel dusk"
+            }
+        }
         _ => "landscape",
     };
     hue_term.into()
@@ -2497,14 +2645,22 @@ fn search_cleveland_art(
             }
             let width = web_img
                 .and_then(|w| w.get("width"))
-                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
                 .map(|v| v as u32);
             let height = web_img
                 .and_then(|w| w.get("height"))
-                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
                 .map(|v| v as u32);
             let aspect = match (width, height) {
-                (Some(w), Some(h)) if h > 0 => Some((w as f64 / h as f64 * 1000.0).round() / 1000.0),
+                (Some(w), Some(h)) if h > 0 => {
+                    Some((w as f64 / h as f64 * 1000.0).round() / 1000.0)
+                }
                 _ => None,
             };
             let title = art
@@ -2589,8 +2745,8 @@ fn search_openverse(
     aspect: Option<f64>,
     limit: usize,
 ) -> Result<Vec<ReferenceItem>, String> {
-    let mut url = reqwest::Url::parse("https://api.openverse.org/v1/images/")
-        .map_err(|e| e.to_string())?;
+    let mut url =
+        reqwest::Url::parse("https://api.openverse.org/v1/images/").map_err(|e| e.to_string())?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("q", query);
@@ -2629,9 +2785,14 @@ fn search_openverse(
                 .unwrap_or(image_url)
                 .to_string();
             let width = entry.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = entry.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let height = entry
+                .get("height")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
             let item_aspect = match (width, height) {
-                (Some(w), Some(h)) if h > 0 => Some((w as f64 / h as f64 * 1000.0).round() / 1000.0),
+                (Some(w), Some(h)) if h > 0 => {
+                    Some((w as f64 / h as f64 * 1000.0).round() / 1000.0)
+                }
                 _ => None,
             };
             let tags = entry
@@ -2855,7 +3016,14 @@ fn arette_fetch_file(
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .map(|value| value.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        });
     let bytes = reply
         .bytes()
         .map_err(|error| format!("could not read image from Arette: {error}"))?;
@@ -3022,11 +3190,11 @@ fn resolve_remote_arette_likes(
                 if let Some(fps) = resp.get("fingerprints").and_then(Value::as_array) {
                     for ((idx, canon, mtime, _), entry) in to_measure.iter().zip(fps.iter()) {
                         if let Some(fp) = entry.get("fingerprint").and_then(Value::as_str) {
-                            let exact = entry
-                                .get("exact")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            store_cached_arette_fingerprint(conn, canon, *mtime, base_url, fp, exact);
+                            let exact =
+                                entry.get("exact").and_then(Value::as_bool).unwrap_or(false);
+                            store_cached_arette_fingerprint(
+                                conn, canon, *mtime, base_url, fp, exact,
+                            );
                             slots[*idx] = Some(fp.to_string());
                         }
                     }
@@ -3056,7 +3224,10 @@ fn resolve_remote_arette_likes(
             }
         }
         if !encoded_pairs.is_empty() {
-            let data_uris: Vec<&str> = encoded_pairs.iter().map(|(_, _, _, u)| u.as_str()).collect();
+            let data_uris: Vec<&str> = encoded_pairs
+                .iter()
+                .map(|(_, _, _, u)| u.as_str())
+                .collect();
             let body = json!({ "images": data_uris, "wait": 0 });
             if let Ok(resp) = arette_post_json(base_url, token, "/v1/fingerprints", &body, 30) {
                 if let Some(fps) = resp.get("fingerprints").and_then(Value::as_array) {
@@ -3064,10 +3235,8 @@ fn resolve_remote_arette_likes(
                         encoded_pairs.iter().zip(fps.iter())
                     {
                         if let Some(fp) = entry.get("fingerprint").and_then(Value::as_str) {
-                            let exact = entry
-                                .get("exact")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
+                            let exact =
+                                entry.get("exact").and_then(Value::as_bool).unwrap_or(false);
                             store_cached_arette_fingerprint(
                                 conn, canon, *mtime, base_url, fp, exact,
                             );
@@ -3128,7 +3297,12 @@ fn search_arette(
                 allow_cache,
             );
         }
-        if let Some(seed_url) = req.seed_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(seed_url) = req
+            .seed_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return vec![seed_url.to_string()];
         }
         Vec::new()
@@ -3174,7 +3348,12 @@ fn search_arette(
         {
             body["kind"] = json!(kind);
         }
-        if let Some(avoid_raw) = req.avoid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(avoid_raw) = req
+            .avoid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let avoid_list: Vec<String> = avoid_raw
                 .split(',')
                 .map(str::trim)
@@ -3378,9 +3557,9 @@ mod tests {
         assert_eq!(validate_arette_id("arette:abc_123-4").unwrap(), "abc_123-4");
         assert!(validate_arette_id("../etc/passwd").is_err());
         assert!(validate_arette_id("foo/bar").is_err());
-        assert!(arette_http_error(reqwest::StatusCode::UNAUTHORIZED, None, "")
-            .contains("API key"));
-        assert!(arette_http_error(reqwest::StatusCode::TOO_MANY_REQUESTS, Some("7"), "")
-            .contains("7s"));
+        assert!(arette_http_error(reqwest::StatusCode::UNAUTHORIZED, None, "").contains("API key"));
+        assert!(
+            arette_http_error(reqwest::StatusCode::TOO_MANY_REQUESTS, Some("7"), "").contains("7s")
+        );
     }
 }

@@ -1,22 +1,22 @@
 [package]
-name = "khaoyu-board"
-version = "0.37.2"
-description = "Local-first visual notes and boards"
+name = "tonoboard"
+version = "0.1.0"
+description = "Local-first visual moodboards, notes and reference workspace"
 edition = "2021"
 rust-version = "1.90"
-default-run = "khaoyu-board"
+default-run = "tonoboard"
 
 [lib]
-name = "khaoyu_board_lib"
+name = "tonoboard_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "khaoyu-board"
+name = "tonoboard"
 path = "src/main.rs"
 
 [[bin]]
-name = "khaoyu-board-mcp"
-path = "src/bin/khaoyu-board-mcp.rs"
+name = "tonoboard-mcp"
+path = "src/bin/tonoboard-mcp.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
