@@ -1,77 +1,44 @@
-/* Local Workspace switcher: the board list popover for the local SQLite database. */
+/* Board switcher popover: solid opaque surface with clear visual separation. */
 .mn-workspace-popover {
   position: fixed;
   z-index: 1300;
-  width: min(360px, calc(100vw - 24px));
+  width: min(268px, calc(100vw - 24px));
   max-height: min(520px, calc(100dvh - 70px));
   overflow: auto;
-  padding: var(--ky-space-6);
-  border: 1px solid var(--ky-stroke);
-  border-radius: var(--ky-radius-card);
-  background: var(--ky-popup-bg, var(--ky-surface));
-  box-shadow: var(--ky-shadow-popup, 0 16px 40px rgba(0, 0, 0, 0.3));
+  padding: 6px;
+  border: 1px solid var(--ky-line-strong);
+  border-radius: var(--ky-radius-sm);
+  background: var(--ky-palette-black-6, var(--ky-surface));
+  box-shadow: var(--ky-shadow-popup, 0 16px 40px rgba(0, 0, 0, 0.45));
 }
 
 .mn-workspace-popover-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--ky-space-8);
-  padding: var(--ky-space-6) var(--ky-space-8);
-  color: var(--ky-muted);
-  font-size: var(--ky-text-xs);
+  padding: 4px 9px 6px;
+  color: var(--ky-soft);
+  font-size: 10.5px;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-
-.mn-workspace-local-head {
-  display: grid;
-  gap: var(--ky-space-4);
-  padding-bottom: var(--ky-space-4);
-}
-
-.mn-workspace-popover-row {
-  display: flex;
-  align-items: center;
-  gap: var(--ky-space-8);
-  width: 100%;
-  padding: var(--ky-space-8);
-  border: 0;
-  border-radius: var(--ky-radius-control);
-  background: transparent;
-  color: var(--ky-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.mn-workspace-popover-row:hover,
-.mn-workspace-popover-row.is-active {
-  background: var(--ky-control);
-}
-
-.mn-workspace-popover-row small {
-  display: block;
-  color: var(--ky-muted);
-  font-size: var(--ky-text-2xs);
-}
-
-.mn-workspace-new-board {
-  width: 100%;
+  letter-spacing: 0.06em;
 }
 
 .mn-workspace-popover-boards {
-  display: grid;
-  gap: var(--ky-space-2);
-  padding: var(--ky-space-4) var(--ky-space-8) var(--ky-space-8);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .mn-workspace-popover-board {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   width: 100%;
-  padding: var(--ky-space-8);
+  padding: 7px 9px;
   border: 0;
-  border-radius: var(--ky-radius-control);
+  border-radius: var(--ky-radius-xs);
   background: transparent;
   color: var(--ky-text);
   font: inherit;
@@ -80,24 +47,29 @@
 }
 
 .mn-workspace-popover-board strong {
-  display: block;
-  font-size: var(--ky-text-md);
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mn-workspace-popover-board.is-active strong {
   font-weight: 600;
 }
 
-.mn-workspace-popover-board span {
-  display: block;
-  padding-top: 2px;
-  color: var(--ky-muted);
-  font-size: var(--ky-text-2xs);
+.mn-ws-current {
+  font-size: 10.5px;
+  color: var(--ky-soft);
+  flex: none;
 }
 
 .mn-workspace-popover-board:hover {
-  background: var(--ky-control);
+  background: var(--ky-control-hover);
 }
 
 .mn-workspace-popover-board.is-active {
-  background: var(--ky-control-active);
+  background: var(--ky-control);
 }
 
 .mn-workspace-local-row {
@@ -108,14 +80,16 @@
 
 .mn-workspace-local-row .mn-workspace-popover-board {
   flex: 1;
-  padding-right: 34px;
+  padding-right: 30px;
 }
 
 .mn-workspace-local-remove {
   position: absolute;
-  right: 6px;
+  right: 4px;
   top: 50%;
   transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
   opacity: 0;
   color: var(--ky-soft);
 }
@@ -125,8 +99,48 @@
   opacity: 1;
 }
 
-.mn-workspace-empty {
-  padding: 8px;
+.mn-workspace-popover-sep {
+  height: 1px;
+  background: var(--ky-stroke);
+  margin: 6px 2px;
+}
+
+.mn-workspace-popover-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mn-workspace-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--ky-radius-xs);
+  background: transparent;
   color: var(--ky-muted);
-  font-size: var(--ky-text-xs);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mn-workspace-action:hover {
+  background: var(--ky-control-hover);
+  color: var(--ky-text);
+}
+
+.mn-ws-badge {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ky-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.mn-workspace-empty {
+  padding: 8px 9px;
+  color: var(--ky-muted);
+  font-size: 11.5px;
 }

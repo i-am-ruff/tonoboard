@@ -93,9 +93,18 @@ export function notify(kind = "board") {
 
 export const history = { past: [], future: [] };
 
-export function checkpoint() {
+function historyEntry(board, label = "") {
+  return { snapshot: JSON.stringify(board), label: String(label || "") };
+}
+
+function parseHistoryEntry(entry) {
+  if (typeof entry === "string") return { doc: JSON.parse(entry), label: "" };
+  return { doc: JSON.parse(entry.snapshot), label: entry.label || "" };
+}
+
+export function checkpoint(label = "") {
   if (!state.board) return;
-  history.past.push(JSON.stringify(state.board));
+  history.past.push(historyEntry(state.board, label));
   if (history.past.length > 120) history.past.shift();
   history.future.length = 0;
   notify("history");
@@ -116,16 +125,28 @@ function restoreHistory() {
 
 export function undo() {
   if (!history.past.length || !state.board) return;
-  history.future.push(JSON.stringify(state.board));
-  state.board = JSON.parse(history.past.pop());
+  const prev = parseHistoryEntry(history.past.pop());
+  history.future.push(historyEntry(state.board, prev.label));
+  state.board = prev.doc;
   restoreHistory();
 }
 
 export function redo() {
   if (!history.future.length || !state.board) return;
-  history.past.push(JSON.stringify(state.board));
-  state.board = JSON.parse(history.future.pop());
+  const next = parseHistoryEntry(history.future.pop());
+  history.past.push(historyEntry(state.board, next.label));
+  state.board = next.doc;
   restoreHistory();
+}
+
+export function undoLabel() {
+  const last = history.past[history.past.length - 1];
+  return last && typeof last === "object" ? last.label || "" : "";
+}
+
+export function redoLabel() {
+  const last = history.future[history.future.length - 1];
+  return last && typeof last === "object" ? last.label || "" : "";
 }
 
 export function canUndo() {
@@ -215,6 +236,26 @@ export function startExternalSync() {
         if (!raw || state.board?.id !== boardId || state.dirty || state.editing) return;
         const doc = JSON.parse(raw);
         if (!Array.isArray(doc.trash)) doc.trash = [];
+        const prevBoard = state.board;
+        const prevById = new Map((prevBoard.cards || []).map((c) => [c.id, JSON.stringify(c)]));
+        const nextById = new Map((doc.cards || []).map((c) => [c.id, c]));
+        const added = [];
+        const updated = [];
+        for (const card of doc.cards || []) {
+          const old = prevById.get(card.id);
+          if (!old) added.push(card);
+          else if (old !== JSON.stringify(card)) updated.push(card);
+        }
+        let removedCount = 0;
+        for (const id of prevById.keys()) {
+          if (!nextById.has(id)) removedCount += 1;
+        }
+        const summary = summarizeExternalDiff(added, updated, removedCount);
+        // Push pre-MCP board snapshot onto Undo history so agent edits are 1-click reversible.
+        history.past.push(historyEntry(prevBoard, summary));
+        if (history.past.length > 120) history.past.shift();
+        history.future.length = 0;
+
         const keepView = { ...state.view };
         const validIds = new Set((doc.cards || []).map((card) => card.id));
         const keptSelection = [...state.selection].filter((id) => validIds.has(id));
@@ -224,9 +265,18 @@ export function startExternalSync() {
         state.selection = new Set(keptSelection);
         notify("board");
         notify("selection");
+        notify("history");
         void refreshBoards();
         window.dispatchEvent(
-          new CustomEvent("mn:toast", { detail: { message: "Board updated externally" } })
+          new CustomEvent("mn:mcp-sync", {
+            detail: {
+              summary,
+              addedIds: added.map((c) => c.id),
+              updatedIds: updated.map((c) => c.id),
+              changedIds: [...added.map((c) => c.id), ...updated.map((c) => c.id)],
+              removedCount,
+            },
+          })
         );
       }
     } catch {
@@ -235,6 +285,64 @@ export function startExternalSync() {
       externalSyncInFlight = false;
     }
   }, 1200);
+}
+
+function summarizeExternalDiff(added, updated, removedCount) {
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  if (added.length > 0 && updated.length === 0 && removedCount === 0) {
+    const types = new Set(added.map((c) => c.type));
+    const kind = types.size === 1 ? (added[0].type === "color" ? "swatch" : added[0].type) : "card";
+    return `MCP added ${plural(added.length, kind)}`;
+  }
+  if (updated.length > 0 && added.length === 0 && removedCount === 0) {
+    return `MCP updated ${plural(updated.length, "card")}`;
+  }
+  if (removedCount > 0 && added.length === 0 && updated.length === 0) {
+    return `MCP removed ${plural(removedCount, "card")}`;
+  }
+  const parts = [];
+  if (added.length) parts.push(`+${added.length}`);
+  if (updated.length) parts.push(`${updated.length} edited`);
+  if (removedCount) parts.push(`-${removedCount}`);
+  return parts.length ? `MCP synced (${parts.join(", ")})` : "MCP updated board";
+}
+
+export function computeFitView(doc, { cardIds = null, padding = 72, maxZoom = 1 } = {}) {
+  if (!doc || !Array.isArray(doc.cards) || !doc.cards.length) return null;
+  const viewport = typeof document !== "undefined" ? document.getElementById("viewport") : null;
+  const width = viewport?.clientWidth || (typeof window !== "undefined" ? window.innerWidth - 64 : 1200);
+  const height = viewport?.clientHeight || (typeof window !== "undefined" ? window.innerHeight - 64 : 760);
+  const filter = cardIds && cardIds.size ? cardIds : null;
+  const targets = doc.cards.filter((card) => {
+    if (card.parentId && !filter) return false;
+    if (filter && !filter.has(card.id)) return false;
+    return Number.isFinite(card.x) && Number.isFinite(card.y);
+  });
+  if (!targets.length) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const card of targets) {
+    const w = Math.max(40, Number(card.w) || 240);
+    const h = Math.max(40, Number(card.h) || 140);
+    minX = Math.min(minX, card.x);
+    minY = Math.min(minY, card.y);
+    maxX = Math.max(maxX, card.x + w);
+    maxY = Math.max(maxY, card.y + h);
+  }
+  const contentW = Math.max(1, maxX - minX);
+  const contentH = Math.max(1, maxY - minY);
+  const availW = Math.max(120, width - padding * 2);
+  const availH = Math.max(120, height - padding * 2);
+  const zoom = Math.max(0.25, Math.min(maxZoom, Math.min(availW / contentW, availH / contentH)));
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  return {
+    x: Math.round(width / 2 - cx * zoom),
+    y: Math.round(height / 2 - cy * zoom),
+    zoom: Number(zoom.toFixed(3)),
+  };
 }
 
 // ------------------------------------------------------------------ saving
@@ -536,7 +644,8 @@ export async function openBoard(id, { flush = true } = {}) {
   // Legacy builds stored a theme per board. Ignore it: the global preference above wins, so a
   // board saved in the past cannot flip the theme when it is opened.
   layoutColumns(doc);
-  state.view = readStoredView(doc.id) || doc.view || { x: 0, y: 0, zoom: 1 };
+  const storedView = readStoredView(doc.id);
+  state.view = storedView || computeFitView(doc, { maxZoom: 1 }) || doc.view || { x: 0, y: 0, zoom: 1 };
   state.selection = new Set();
   state.editing = null;
   state.loaded = true;

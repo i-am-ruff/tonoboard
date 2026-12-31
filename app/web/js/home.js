@@ -9,6 +9,7 @@ let page = null;
 let previewCache = new Map();
 let renderToken = 0;
 let homeTab = "projects";
+let homeFilter = "";
 const selectedProjects = new Set();
 
 export function initHome(element) {
@@ -220,7 +221,11 @@ async function renderHome() {
   const active = entries.filter((entry) => !entry.meta.archivedAt && !entry.meta.trashedAt);
   const archived = entries.filter((entry) => entry.meta.archivedAt && !entry.meta.trashedAt);
   const trashed = entries.filter((entry) => entry.meta.trashedAt);
-  const visible = homeTab === "archive" ? archived : homeTab === "trash" ? trashed : active;
+  const tabEntries = homeTab === "archive" ? archived : homeTab === "trash" ? trashed : active;
+  const q = homeFilter.trim().toLowerCase();
+  const visible = q
+    ? tabEntries.filter((entry) => (entry.meta.title || "").toLowerCase().includes(q))
+    : tabEntries;
   const visibleIds = new Set(visible.map((entry) => entry.meta.id));
   for (const id of [...selectedProjects]) {
     if (!visibleIds.has(id)) selectedProjects.delete(id);
@@ -236,67 +241,57 @@ async function renderHome() {
     homeTab === "trash"
       ? { action: "delete", label: "Delete permanently" }
       : { action: "trash", label: "Move to trash" };
-  const nestedCount = state.boards.length - rootMetas.length;
-  const titles = { projects: "Projects", archive: "Archive", trash: "Trash" };
 
   page.innerHTML = `
     <div class="mn-home-inner">
       <header class="mn-home-head">
         <div class="mn-home-brand">
-          <span class="mn-home-mark">N</span>
-          <div>
-            <h1 class="mn-home-title">Khaoyu Board</h1>
-            <p class="mn-home-sub">Your projects, stored locally in SQLite. No account, no cloud.</p>
-          </div>
+          <img class="mn-home-mark-img" src="./assets/khaoyu-board.svg" alt="" />
+          <h1 class="mn-home-title">Khaoyu Board</h1>
         </div>
         <div class="mn-home-actions">
-          <button type="button" class="mn-btn mn-btn-quiet" id="home-welcome">Welcome board</button>
-          <button type="button" class="mn-btn mn-btn-quiet" id="home-close">Back to board</button>
+          <input class="ky-input mn-home-filter" id="home-filter" value="${escapeText(
+            homeFilter
+          )}" placeholder="Filter boards…" aria-label="Filter boards" />
+          <button type="button" class="mn-btn mn-btn-primary" id="home-create">${icon(
+            "plus",
+            13
+          )} New board</button>
+          <button type="button" class="mn-btn mn-btn-secondary" id="home-close">Back to board</button>
         </div>
       </header>
 
-      <section class="mn-home-new">
-        <label class="mn-settings-label" for="home-new-name">New project</label>
-        <div class="mn-home-new-row">
-          <input class="ky-input" id="home-new-name" placeholder="Project name" />
-          <button type="button" class="mn-btn mn-btn-primary" id="home-create">${icon("plus", 13)} Create</button>
+      <div class="mn-home-toolbar">
+        <div class="mn-home-tabs" role="tablist">
+          ${[
+            ["projects", "Boards", active.length],
+            ["archive", "Archive", archived.length],
+            ["trash", "Trash", trashed.length],
+          ]
+            .map(
+              ([key, label, count]) =>
+                `<button type="button" class="mn-home-tab${homeTab === key ? " is-active" : ""}" data-tab="${key}" role="tab">${label}<span>${count}</span></button>`
+            )
+            .join("")}
         </div>
-      </section>
-
-      <div class="mn-home-tabs" role="tablist">
-        ${[
-          ["projects", "Projects", active.length],
-          ["archive", "Archive", archived.length],
-          ["trash", "Trash", trashed.length],
-        ]
-          .map(
-            ([key, label, count]) =>
-              `<button type="button" class="mn-home-tab${homeTab === key ? " is-active" : ""}" data-tab="${key}" role="tab">${label}<span>${count}</span></button>`
-          )
-          .join("")}
-      </div>
-
-      <section class="mn-home-recent">
-        <div class="mn-home-recent-head">
-          <h2 class="mn-home-h2">${titles[homeTab]}</h2>
-          <span class="mn-home-count">${visible.length} project${visible.length === 1 ? "" : "s"}${
-    homeTab === "projects" && nestedCount
-      ? `, ${nestedCount} nested board${nestedCount === 1 ? "" : "s"} inside`
-      : ""
-  }</span>
+        <div class="mn-home-toolbar-right">
+          <button type="button" class="mn-btn mn-btn-quiet" id="home-welcome">Welcome board</button>
           ${
             homeTab === "trash" && visible.length
-              ? `<button type="button" class="mn-btn mn-btn-quiet mn-home-delete-all" id="home-delete-all">Delete all</button>`
+              ? `<button type="button" class="mn-btn mn-btn-danger mn-home-delete-all" id="home-delete-all">Delete all</button>`
               : ""
           }
         </div>
+      </div>
+
+      <section class="mn-home-recent">
         ${
           selectedCount
             ? `<div class="mn-home-bulk">
           <strong>${selectedCount} selected</strong>
-          <button type="button" class="mn-btn mn-btn-quiet" data-bulk="select-all">Select all</button>
-          <button type="button" class="mn-btn mn-btn-quiet" data-bulk="${primaryBulk.action}">${primaryBulk.label}</button>
-          <button type="button" class="mn-btn mn-btn-quiet" data-bulk="${secondaryBulk.action}">${secondaryBulk.label}</button>
+          <button type="button" class="mn-btn mn-btn-secondary" data-bulk="select-all">Select all</button>
+          <button type="button" class="mn-btn mn-btn-secondary" data-bulk="${primaryBulk.action}">${primaryBulk.label}</button>
+          <button type="button" class="mn-btn mn-btn-secondary" data-bulk="${secondaryBulk.action}">${secondaryBulk.label}</button>
           <button type="button" class="mn-btn mn-btn-quiet" data-bulk="clear">Clear</button>
         </div>`
             : ""
@@ -399,9 +394,20 @@ async function renderHome() {
     fillPreview(card.querySelector('[data-role="preview"]'), meta, undefined, token);
   }
 
+  page.querySelector("#home-filter")?.addEventListener("input", (event) => {
+    homeFilter = event.target.value;
+    const pos = event.target.selectionStart;
+    renderHome().then(() => {
+      const nextInput = page.querySelector("#home-filter");
+      if (nextInput) {
+        nextInput.focus();
+        if (typeof pos === "number") nextInput.setSelectionRange(pos, pos);
+      }
+    });
+  });
   page.querySelector("#home-create").addEventListener("click", async () => {
-    const input = page.querySelector("#home-new-name");
-    const name = (input.value || "").trim() || "Untitled board";
+    const name = homeFilter.trim() || "Untitled board";
+    homeFilter = "";
     hideHome();
     await createBoard(name);
     await refreshBoards();

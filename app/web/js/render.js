@@ -348,7 +348,9 @@ function contentFor(card) {
       const cmykValue = `${cmyk.c}%, ${cmyk.m}%, ${cmyk.y}%, ${cmyk.k}%`;
       const codeRow = (label, value, title) => `<div class="mn-color-code-row">
           <span class="mn-color-code-label">${label}</span>
-          <span class="mn-color-code-value">${escapeHtml(value)}</span>
+          <button type="button" class="mn-color-code-value" data-action="copy-color" data-copy="${escapeHtml(
+            value
+          )}" title="Copy ${title}">${escapeHtml(value)}</button>
           <button type="button" class="mn-color-copy" data-action="copy-color" data-copy="${escapeHtml(
             value
           )}" title="Copy ${title}" aria-label="Copy ${title}">${icon("copy", 12)}</button>
@@ -357,6 +359,9 @@ function contentFor(card) {
         <button class="mn-color-swatch" data-action="pick-color" style="background:${escapeHtml(
           card.color
         )}" title="Change colour"></button>
+        <span class="mn-swatch-drag-grip" draggable="true" data-swatch-drag="${escapeHtml(
+          card.color
+        )}" title="Drag onto a note or section to tint">${icon("grip", 12)}</span>
         <div class="mn-color-meta">
           <div class="mn-color-codes">
             ${codeRow("HEX", hexValue, "HEX")}
@@ -754,7 +759,9 @@ export function refreshColorPreview(card) {
     `${cmyk.c}%, ${cmyk.m}%, ${cmyk.y}%, ${cmyk.k}%`,
   ];
   el.querySelectorAll(".mn-color-code-value").forEach((node, index) => {
-    if (values[index]) node.textContent = values[index];
+    if (!values[index]) return;
+    node.textContent = values[index];
+    node.dataset.copy = values[index];
   });
   el.querySelectorAll(".mn-color-copy").forEach((button, index) => {
     if (!values[index]) return;
@@ -763,6 +770,8 @@ export function refreshColorPreview(card) {
   });
   const swatch = el.querySelector(".mn-color-swatch");
   if (swatch) swatch.style.background = card.color;
+  const grip = el.querySelector(".mn-swatch-drag-grip");
+  if (grip) grip.dataset.swatchDrag = card.color;
   const name = el.querySelector(".mn-color-name");
   if (name) name.value = card.name || "";
 }
@@ -836,9 +845,20 @@ export function buildCard(card) {
     el.style.setProperty("--section-strength-soft", neutral ? "78%" : "58%");
     el.classList.toggle("is-neutral-section", neutral);
   }
+  if (card.type === "note" && card.noteColor) {
+    el.style.setProperty("--note-tint", card.noteColor);
+    el.classList.add("has-note-tint");
+  }
   applyGeometry(el, card);
+  const commentCountBadge =
+    card.type === "comment" && Array.isArray(card.messages) && card.messages.length
+      ? `<span class="mn-comment-card-pin" title="${card.messages.length} comment${
+          card.messages.length === 1 ? "" : "s"
+        }">${icon("comment", 11)} ${card.messages.length}</span>`
+      : "";
   el.innerHTML =
     contentFor(card) +
+    commentCountBadge +
     (card.locked || (card.type === "section" && card.positionLocked)
       ? `<span class="mn-lock-badge" title="Position locked">${icon("lock", 12)}</span>`
       : "") +
@@ -849,7 +869,10 @@ export function buildCard(card) {
               `<div class="mn-resize mn-resize-${handle}" data-role="resize" data-handle="${handle}" title="Resize"></div>`
           )
           .join("")
-      : `<div class="mn-resize" data-role="resize" title="Resize"></div>`);
+      : `<div class="mn-resize-corner mn-resize-nw" data-role="resize" data-handle="nw" title="Resize"></div>` +
+        `<div class="mn-resize-corner mn-resize-ne" data-role="resize" data-handle="ne" title="Resize"></div>` +
+        `<div class="mn-resize-corner mn-resize-sw" data-role="resize" data-handle="sw" title="Resize"></div>` +
+        `<div class="mn-resize mn-resize-corner mn-resize-se" data-role="resize" data-handle="se" title="Resize"></div>`);
   if (card.type === "sketch") paintSketch(el, card);
   return el;
 }

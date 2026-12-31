@@ -69,6 +69,7 @@ let hasMore = false;
 let searchToken = 0;
 let inFlightKey = "";
 let analysisToken = 0;
+let slowSearchTimer = null;
 
 let lastBoardId = null;
 let lastSeedSignature = "";
@@ -304,6 +305,7 @@ export function openInspiration({ cardId = null, focusSearch = false } = {}) {
 
 export function closeInspiration({ dismissed = true } = {}) {
   if (!panelEl) return;
+  clearSlowSearchTimer();
   closeBigPreview();
   setPopOpen(false);
   open = false;
@@ -388,7 +390,7 @@ function buildShell() {
         <span>Inspiration</span>
       </div>
       <div class="mn-insp-head-actions">
-        <button type="button" class="mn-insp-ib" data-insp-settings title="Settings" aria-label="Reference settings">${icon("folder", 14)}</button>
+        <button type="button" class="mn-insp-ib" data-insp-settings title="Settings" aria-label="Reference settings">${icon("sliders", 14)}</button>
         <button type="button" class="mn-insp-ib" data-insp-close title="Close" aria-label="Close Inspiration panel">${icon("close", 14)}</button>
       </div>
     </header>
@@ -427,6 +429,10 @@ function buildShell() {
       </div>
     </div>
     <div class="mn-insp-scroll" data-insp-scroll>
+      <div class="mn-insp-progress" data-insp-progress hidden>
+        <span class="mn-insp-spinner" aria-hidden="true"></span>
+        <span data-insp-progress-text></span>
+      </div>
       <div class="mn-insp-cols" data-insp-cols>
         <div class="mn-insp-col" data-insp-col="0"></div>
         <div class="mn-insp-col" data-insp-col="1"></div>
@@ -468,6 +474,8 @@ function buildShell() {
     avoidInput: panelEl.querySelector("[data-insp-avoid]"),
     whereEl: panelEl.querySelector("[data-insp-where]"),
     scrollEl: panelEl.querySelector("[data-insp-scroll]"),
+    progressEl: panelEl.querySelector("[data-insp-progress]"),
+    progressTextEl: panelEl.querySelector("[data-insp-progress-text]"),
     colsEl: panelEl.querySelector("[data-insp-cols]"),
     cols: [
       panelEl.querySelector('[data-insp-col="0"]'),
@@ -543,15 +551,20 @@ async function refreshSettingsData() {
   try {
     const st = await bridge.getAretteStatus();
     if (st?.authRequired) {
-      aretteStatusText = "Online · API key required";
+      aretteStatusText = "API key required";
     } else {
       const count = Number(st?.images);
-      aretteStatusText = Number.isFinite(count)
-        ? `Connected · ${count.toLocaleString()} images`
-        : "Connected";
+      if (Number.isFinite(count) && count > 0) {
+        aretteStatusText =
+          count >= 1_000_000
+            ? `${(count / 1_000_000).toFixed(count >= 10_000_000 ? 0 : 1)}M images`
+            : `${count.toLocaleString()} images`;
+      } else {
+        aretteStatusText = "Ready";
+      }
     }
   } catch {
-    aretteStatusText = "Offline / unreachable";
+    aretteStatusText = "Offline";
   }
   if (settingsOpen) updateSettingsPanel();
 }
@@ -573,15 +586,14 @@ function updateSettingsPanel() {
     return;
   }
   dom.settingsEl.hidden = false;
+  const fallbackCount = [aretteConfig.helperUrl, pexelsKeyConfigured, arenaTokenConfigured].filter(Boolean).length;
   dom.settingsEl.innerHTML = `
-    <label class="mn-insp-check-row">
-      <input type="checkbox" class="mn-check" data-insp-auto-open ${autoOpen ? "checked" : ""} />
-      <span>Auto-open panel when selecting an image</span>
-    </label>
     <div class="mn-insp-settings-block">
       <div class="mn-insp-settings-head">
         <span>Arette server</span>
-        <span class="mn-insp-muted">${escapeHtml(aretteStatusText || (settingsLoaded ? "Offline" : "Checking..."))}</span>
+        <span class="mn-insp-muted mn-insp-server-meta">${escapeHtml(
+          aretteStatusText || (settingsLoaded ? "Offline" : "Checking…")
+        )}</span>
       </div>
       <div class="mn-insp-token-row">
         <input type="text" class="ky-input" data-insp-arette-url value="${escapeHtml(
@@ -592,7 +604,7 @@ function updateSettingsPanel() {
         <input type="password" class="ky-input" data-insp-arette-token placeholder="${
           aretteConfig.tokenConfigured
             ? "API key saved (enter new to replace)"
-            : "Bearer API key (required for HTTPS server)"
+            : "Bearer API key (optional for local server)"
         }" />
         <button type="button" class="mn-insp-mini-btn" data-insp-save-arette>Save</button>
         ${
@@ -601,15 +613,10 @@ function updateSettingsPanel() {
             : ""
         }
       </div>
-      <div class="mn-insp-token-row">
-        <input type="text" class="ky-input" data-insp-arette-helper value="${escapeHtml(
-          aretteConfig.helperUrl || ""
-        )}" placeholder="Optional local GPU helper (http://127.0.0.1:8791)" title="Optional local --measure-only helper for exact moods on a remote server" />
-      </div>
     </div>
     <div class="mn-insp-settings-block">
       <div class="mn-insp-settings-head">
-        <span>My folders</span>
+        <span>Local folders</span>
         <button type="button" class="mn-insp-mini-btn" data-insp-pick-folder>${icon("folder", 12)}<span>Add folder</span></button>
       </div>
       ${
@@ -624,43 +631,67 @@ function updateSettingsPanel() {
                   )}" title="Remove folder">${icon("close", 12)}</button></li>`
               )
               .join("")}</ul>`
-          : `<div class="mn-insp-muted">No folders added yet. Add a local folder for offline visual matching.</div>`
+          : `<div class="mn-insp-muted">No folders added yet. Add a folder for offline matching.</div>`
       }
     </div>
-    <div class="mn-insp-settings-block">
-      <div class="mn-insp-settings-head">
-        <span>Pexels API key (optional)</span>
-        <span class="mn-insp-muted">${pexelsKeyConfigured ? "Configured" : "Optional"}</span>
+    <label class="mn-insp-check-row">
+      <input type="checkbox" class="mn-check" data-insp-auto-open ${autoOpen ? "checked" : ""} />
+      <span>Auto-open when selecting an image</span>
+    </label>
+    <details class="mn-insp-disclosure">
+      <summary>
+        <span>Other sources &amp; local GPU</span>
+        <span class="mn-insp-muted">${fallbackCount ? `${fallbackCount} active` : "Optional"}</span>
+      </summary>
+      <div class="mn-insp-disclosure-body">
+        <div class="mn-insp-settings-block">
+          <div class="mn-insp-settings-head">
+            <span>Local GPU helper</span>
+            <span class="mn-insp-muted">${aretteConfig.helperUrl ? "Configured" : "Optional"}</span>
+          </div>
+          <div class="mn-insp-token-row">
+            <input type="text" class="ky-input" data-insp-arette-helper value="${escapeHtml(
+              aretteConfig.helperUrl || ""
+            )}" placeholder="http://127.0.0.1:8791" title="Optional local --measure-only helper for remote Arette servers" />
+            <button type="button" class="mn-insp-mini-btn" data-insp-save-arette>Save</button>
+          </div>
+        </div>
+        <div class="mn-insp-settings-block">
+          <div class="mn-insp-settings-head">
+            <span>Pexels API key</span>
+            <span class="mn-insp-muted">${pexelsKeyConfigured ? "Saved" : "Optional"}</span>
+          </div>
+          <div class="mn-insp-token-row">
+            <input type="password" class="ky-input" data-insp-pexels-key placeholder="${
+              pexelsKeyConfigured ? "Key saved (enter new to replace)" : "Paste Pexels API key"
+            }" />
+            <button type="button" class="mn-insp-mini-btn" data-insp-save-pexels>Save</button>
+            ${
+              pexelsKeyConfigured
+                ? `<button type="button" class="mn-insp-mini-btn" data-insp-clear-pexels>Clear</button>`
+                : ""
+            }
+          </div>
+        </div>
+        <div class="mn-insp-settings-block">
+          <div class="mn-insp-settings-head">
+            <span>Are.na v3 token</span>
+            <span class="mn-insp-muted">${arenaTokenConfigured ? "Saved" : "Public mode"}</span>
+          </div>
+          <div class="mn-insp-token-row">
+            <input type="password" class="ky-input" data-insp-arena-token placeholder="${
+              arenaTokenConfigured ? "Token saved (enter new to replace)" : "Personal access token"
+            }" />
+            <button type="button" class="mn-insp-mini-btn" data-insp-save-token>Save</button>
+            ${
+              arenaTokenConfigured
+                ? `<button type="button" class="mn-insp-mini-btn" data-insp-clear-token>Clear</button>`
+                : ""
+            }
+          </div>
+        </div>
       </div>
-      <div class="mn-insp-token-row">
-        <input type="password" class="ky-input" data-insp-pexels-key placeholder="${
-          pexelsKeyConfigured ? "Key saved (enter new to replace)" : "Paste Pexels API key"
-        }" />
-        <button type="button" class="mn-insp-mini-btn" data-insp-save-pexels>Save</button>
-        ${
-          pexelsKeyConfigured
-            ? `<button type="button" class="mn-insp-mini-btn" data-insp-clear-pexels>Clear</button>`
-            : ""
-        }
-      </div>
-    </div>
-    <div class="mn-insp-settings-block">
-      <div class="mn-insp-settings-head">
-        <span>Are.na v3 token (optional)</span>
-        <span class="mn-insp-muted">${arenaTokenConfigured ? "Configured" : "Public mode"}</span>
-      </div>
-      <div class="mn-insp-token-row">
-        <input type="password" class="ky-input" data-insp-arena-token placeholder="${
-          arenaTokenConfigured ? "Token saved (enter new to replace)" : "Personal access token for v3 search"
-        }" />
-        <button type="button" class="mn-insp-mini-btn" data-insp-save-token>Save</button>
-        ${
-          arenaTokenConfigured
-            ? `<button type="button" class="mn-insp-mini-btn" data-insp-clear-token>Clear</button>`
-            : ""
-        }
-      </div>
-    </div>
+    </details>
   `;
 }
 
@@ -1122,8 +1153,17 @@ function buildSearchRequest({ append = false } = {}) {
   return req;
 }
 
+function clearSlowSearchTimer() {
+  if (slowSearchTimer) {
+    clearTimeout(slowSearchTimer);
+    slowSearchTimer = null;
+  }
+  if (dom?.progressEl) dom.progressEl.hidden = true;
+}
+
 function clearFeedView() {
   if (!dom) return;
+  clearSlowSearchTimer();
   dom.cols[0].replaceChildren();
   dom.cols[1].replaceChildren();
   colHeights = [0, 0];
@@ -1275,13 +1315,31 @@ async function runSearch({ reset = false, append = false } = {}) {
     hasMore = false;
     clearFeedView();
     showSkeletons();
+    const hasVisualSeed = Boolean(
+      req.seedPath || req.seedCardId || req.seedCardIds?.length || req.seedUrl || req.seedAretteId
+    );
+    const label =
+      req.source === "arette"
+        ? hasVisualSeed
+          ? "Measuring image on Arette…"
+          : "Searching Arette…"
+        : "Searching references…";
+    slowSearchTimer = setTimeout(() => {
+      if (token === searchToken && loading && dom?.progressEl) {
+        dom.progressTextEl.textContent = label;
+        dom.progressEl.hidden = false;
+      }
+    }, 900);
   }
 
   try {
     const result = await bridge.searchReferences(req);
     if (token !== searchToken) return;
 
-    if (!append) clearSkeletons();
+    if (!append) {
+      clearSlowSearchTimer();
+      clearSkeletons();
+    }
     const items = Array.isArray(result?.items) ? result.items : [];
     const added = appendTiles(items);
 
@@ -1314,6 +1372,7 @@ async function runSearch({ reset = false, append = false } = {}) {
   } catch (error) {
     if (token !== searchToken) return;
     if (!append) {
+      clearSlowSearchTimer();
       clearSkeletons();
       const raw = String(error?.message || error || "");
       if (req.source === "arette") {
@@ -1333,6 +1392,7 @@ async function runSearch({ reset = false, append = false } = {}) {
     }
   } finally {
     if (token === searchToken) {
+      clearSlowSearchTimer();
       loading = false;
       loadingMore = false;
       inFlightKey = "";

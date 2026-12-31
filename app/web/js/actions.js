@@ -26,7 +26,7 @@ export function viewportCenterWorld() {
 
 export function addCard(type, x, y, extra = {}) {
   if (!state.board) return null;
-  checkpoint();
+  checkpoint(`Add ${type}`);
   const card = createCard(type, x, y, extra);
   card.z = maxZ(state.board) + 1;
   state.board.cards.push(card);
@@ -121,7 +121,7 @@ export function canWrapInColumn(ids = []) {
 // Wrap the selected cards in a new column, keeping their top-to-bottom order.
 export function wrapInColumn(ids) {
   if (!state.board || !canWrapInColumn(ids)) return null;  const cards = ids.map((id) => getCard(state.board, id)).filter(Boolean);
-  checkpoint();
+  checkpoint("Wrap in column");
   const minX = Math.min(...cards.map((card) => card.x));
   const minY = Math.min(...cards.map((card) => card.y));
   const maxX = Math.max(...cards.map((card) => card.x + card.w));
@@ -155,7 +155,7 @@ export function releaseContainer(cardId) {
   const children = columnChildren(state.board, container.id).filter(
     (card) => !isTemporarilyDisabledType(card.type)
   );
-  checkpoint();
+  checkpoint("Ungroup column");
   let z = maxZ(state.board);
   for (const child of children) {
     child.parentId = null;
@@ -181,7 +181,7 @@ export function canWrapInSection(ids = []) {
 
 export function wrapInSection(ids) {
   if (!canWrapInSection(ids)) return null;
-  checkpoint();
+  checkpoint("Wrap in section");
   const cards = ids.map((id) => getCard(state.board, id)).filter(Boolean);
   const minX = Math.min(...cards.map((card) => card.x));
   const minY = Math.min(...cards.map((card) => card.y));
@@ -224,7 +224,7 @@ export function canWrapInKanban(ids = []) {
 
 export function wrapInKanban(ids) {
   if (!canWrapInKanban(ids)) return null;
-  checkpoint();
+  checkpoint("Create kanban");
   const columns = ids
     .map((id) => getCard(state.board, id))
     .filter(Boolean)
@@ -260,7 +260,7 @@ function boardTrash() {
 
 export function moveCardsToTrash(ids) {
   if (!state.board || !ids.length) return 0;
-  checkpoint();
+  checkpoint(ids.length === 1 ? "Delete card" : `Delete ${ids.length} cards`);
   const remove = new Set(ids);
   for (const card of state.board.cards) {
     if (card.type === "column" && remove.has(card.id)) {
@@ -306,7 +306,7 @@ export function restoreTrashEntry(entryId) {
   const entries = boardTrash();
   const entry = entries.find((item) => item.id === entryId);
   if (!entry) return false;
-  checkpoint();
+  checkpoint("Restore from trash");
   const existing = new Set(state.board.cards.map((card) => card.id));
   const restored = (entry.cards || []).filter((card) => !existing.has(card.id));
   const restoredIds = new Set(restored.map((card) => card.id));
@@ -354,7 +354,7 @@ export function deleteCards(ids, { trash = true } = {}) {
     moveCardsToTrash(ids);
     return;
   }
-  checkpoint();
+  checkpoint(ids.length === 1 ? "Delete card" : `Delete ${ids.length} cards`);
   const remove = new Set(ids);
   for (const card of state.board.cards) {
     if (card.type === "column" && remove.has(card.id)) {
@@ -483,7 +483,7 @@ function cloneGraph(graph, offset) {
 
 export function duplicateCards(ids) {
   if (!state.board || !ids.length) return 0;
-  checkpoint();
+  checkpoint(ids.length === 1 ? "Duplicate card" : `Duplicate ${ids.length} cards`);
   const graph = selectionGraph(ids);
   const copies = cloneGraph(graph, besideOffset(graph));
   if (copies.length) setSelection(copies);
@@ -599,7 +599,7 @@ export function setCardsLocked(ids, locked) {
   if (!state.board) return;
   const cards = ids.map((id) => getCard(state.board, id)).filter(Boolean);
   if (!cards.length) return;
-  checkpoint();
+  checkpoint(locked ? "Lock" : "Unlock");
   for (const card of cards) card.locked = Boolean(locked);
   document.activeElement?.blur?.();
   markDirty("board");
@@ -1001,7 +1001,7 @@ export function cutSelected() {
 
 export function pasteCards() {
   if (!state.board || !hasClipboard()) return 0;
-  checkpoint();
+  checkpoint("Paste");
   const graph = cardClipboard;
   const ids = cloneGraph(graph, besideOffset(graph));
   cardClipboard = null;

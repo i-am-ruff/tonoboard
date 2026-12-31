@@ -116,6 +116,7 @@ async function collectComments() {
 export async function openCommentsPanel() {
   if (panel || !anchor) return;
   closeCommentsPanel();
+  anchor.classList.add("is-active");
   panel = document.createElement("div");
   panel.className = "mn-comments-pop";
   document.body.append(panel);
@@ -123,7 +124,7 @@ export async function openCommentsPanel() {
 
   const rect = anchor.getBoundingClientRect();
   panel.style.top = `${Math.round(rect.bottom + 8)}px`;
-  panel.style.right = `${Math.round(window.innerWidth - rect.right)}px`;
+  panel.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
 
   document.addEventListener("pointerdown", onOutsidePointer, true);
   window.addEventListener("keydown", onKeyDown, true);
@@ -137,6 +138,7 @@ export async function openCommentsPanel() {
 }
 
 export function closeCommentsPanel() {
+  anchor?.classList.remove("is-active");
   if (!panel) return;
   panel.remove();
   panel = null;
@@ -157,15 +159,22 @@ function onKeyDown(event) {
 
 function renderPanel(items) {
   if (!panel) return;
+  const hidden = document.documentElement.dataset.hideComments === "true";
   panel.innerHTML = `
     <header class="mn-comments-head">
       <span class="mn-comments-title">Comments</span>
       <span class="mn-comments-total">${items.length}</span>
+      <button type="button" class="mn-comments-pins-btn" data-toggle-pins>${hidden ? "Show pins" : "Hide pins"}</button>
       <button type="button" class="mn-icon-btn mn-comments-close" title="Close">${icon("close", 13)}</button>
     </header>
     <div class="mn-comments-body"></div>`;
   const body = panel.querySelector(".mn-comments-body");
   panel.querySelector(".mn-comments-close").addEventListener("click", closeCommentsPanel);
+  panel.querySelector("[data-toggle-pins]")?.addEventListener("click", () => {
+    const next = document.documentElement.dataset.hideComments !== "true";
+    document.documentElement.dataset.hideComments = next ? "true" : "false";
+    renderPanel(items);
+  });
 
   if (!items.length) {
     body.innerHTML = `<div class="mn-comments-empty">No comments yet. Use the Comment tool to add one; comments from nested boards show up here too.</div>`;

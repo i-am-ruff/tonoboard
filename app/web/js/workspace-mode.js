@@ -1,8 +1,7 @@
-// Local Workspace switcher: the global multi-board list for the local SQLite database. Local use is
-// the only mode, so this popover never talks to a server; every row is a board stored on this device.
+// Board switcher popover: opaque quick list of local boards, Home shortcut, and Board trash.
 import { icon } from "./icons.js";
 
-const MAX_VISIBLE_BOARDS = 8;
+const MAX_VISIBLE_BOARDS = 10;
 
 let popover = null;
 let currentBoardId = "";
@@ -20,12 +19,15 @@ function closePopover() {
   popover = null;
 }
 
-async function currentBoard() {
+async function currentBoardState() {
   try {
     const { state } = await import("./store.js");
-    return state.board?.id || "";
+    return {
+      id: state.board?.id || "",
+      trashCount: Array.isArray(state.board?.trash) ? state.board.trash.length : 0,
+    };
   } catch {
-    return "";
+    return { id: "", trashCount: 0 };
   }
 }
 
@@ -34,12 +36,12 @@ function ensurePopover(anchor) {
   popover = document.createElement("section");
   popover.className = "mn-workspace-popover";
   popover.setAttribute("role", "menu");
-  popover.setAttribute("aria-label", "Workspace");
+  popover.setAttribute("aria-label", "Boards");
   const rect = anchor?.getBoundingClientRect();
-  const left = Math.max(8, Math.min(window.innerWidth - 368, rect ? rect.left : 12));
-  const top = Math.min(window.innerHeight - 80, (rect ? rect.bottom : 40) + 6);
-  popover.style.left = `${left}px`;
-  popover.style.top = `${Math.max(8, top)}px`;
+  const left = Math.max(8, Math.min(window.innerWidth - 280, rect ? rect.left : 12));
+  const top = Math.min(window.innerHeight - 80, (rect ? rect.bottom : 46) + 6);
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(Math.max(8, top))}px`;
   document.body.append(popover);
 
   const onKey = (event) => {
@@ -69,17 +71,23 @@ async function localBoards() {
 }
 
 function boardRow(board, canRemove) {
-  const active = board.id === currentBoardId ? " is-active" : "";
+  const isActive = board.id === currentBoardId;
   const remove = canRemove
     ? `<button type="button" class="mn-icon-btn mn-workspace-local-remove" data-local-remove="${escapeText(
         board.id
-      )}" title="Remove local board" aria-label="Remove ${escapeText(
-        board.title || "local board"
+      )}" title="Remove board" aria-label="Remove ${escapeText(
+        board.title || "board"
       )}">${icon("close", 12)}</button>`
     : "";
-  return `<div class="mn-workspace-local-row"><button type="button" class="mn-workspace-popover-board${active}" data-local-board="${escapeText(
-    board.id
-  )}"><strong>${escapeText(board.title || "Untitled")}</strong><span>local board</span></button>${remove}</div>`;
+  return `<div class="mn-workspace-local-row">
+    <button type="button" class="mn-workspace-popover-board${isActive ? " is-active" : ""}" data-local-board="${escapeText(
+      board.id
+    )}">
+      <strong>${escapeText(board.title || "Untitled")}</strong>
+      ${isActive ? '<span class="mn-ws-current">Current</span>' : ""}
+    </button>
+    ${remove}
+  </div>`;
 }
 
 async function renderLocalWorkspaces(view) {
@@ -88,14 +96,13 @@ async function renderLocalWorkspaces(view) {
   try {
     let boards = await localBoards();
     if (!boards.length) {
-      // Local storage always keeps at least one board, so a fresh install still has a workspace.
       const store = await import("./store.js");
       await store.createBoard("Home", { withWelcome: true });
       boards = await localBoards();
     }
     target.innerHTML = boards.length
       ? boards.map((board) => boardRow(board, boards.length > 1)).join("")
-      : `<p class="mn-workspace-empty">No local boards yet.</p>`;
+      : `<p class="mn-workspace-empty">No boards yet.</p>`;
 
     for (const button of target.querySelectorAll("[data-local-board]")) {
       button.addEventListener("click", async () => {
@@ -112,7 +119,7 @@ async function renderLocalWorkspaces(view) {
         const ui = await import("./ui.js");
         const store = await import("./store.js");
         const confirmed = await ui.confirmAction({
-          title: "Remove local board?",
+          title: "Remove board?",
           message: `“${escapeText(board.title || "Untitled board")}” and its cards will be permanently deleted from this device.`,
           confirmLabel: "Remove",
         });
@@ -122,29 +129,44 @@ async function renderLocalWorkspaces(view) {
       });
     }
   } catch {
-    target.innerHTML = `<p class="mn-workspace-empty">Could not load local boards.</p>`;
+    target.innerHTML = `<p class="mn-workspace-empty">Could not load boards.</p>`;
   }
 }
 
-export async function openWorkspacePopover(anchor) {
-  currentBoardId = await currentBoard();
+export async function openWorkspacePopover(anchor, { onOpenTrash, onRename } = {}) {
+  const cur = await currentBoardState();
+  currentBoardId = cur.id;
   const view = ensurePopover(anchor);
   view.innerHTML = `
-    <div class="mn-workspace-popover-head"><span>Workspace</span><span>${escapeText(location.host)}</span></div>
-    <div class="mn-workspace-local-head">
-      <button type="button" class="mn-workspace-popover-row is-active" data-local="1">${icon(
-        "database",
-        16
-      )}<span><strong>Local storage</strong><small>Default local workspace</small></span></button>
-      <button type="button" class="mn-btn mn-workspace-new-board" data-local-new-board="1">New Board</button>
-    </div>
-    <div class="mn-workspace-popover-boards" data-role="local-workspaces"></div>`;
+    <div class="mn-workspace-popover-head"><span>Boards</span></div>
+    <div class="mn-workspace-popover-boards" data-role="local-workspaces"></div>
+    <div class="mn-workspace-popover-sep"></div>
+    <div class="mn-workspace-popover-actions">
+      <button type="button" class="mn-workspace-action" data-ws-new>${icon("plus", 14)}<span>New board</span></button>
+      ${onRename ? `<button type="button" class="mn-workspace-action" data-ws-rename>${icon("edit", 14)}<span>Rename current board</span></button>` : ""}
+      <button type="button" class="mn-workspace-action" data-ws-home>${icon("board", 14)}<span>All boards (Home)</span></button>
+      <button type="button" class="mn-workspace-action" data-ws-trash>${icon("trash", 14)}<span>Board trash</span>${
+        cur.trashCount ? `<span class="mn-ws-badge">${cur.trashCount}</span>` : ""
+      }</button>
+    </div>`;
 
-  view.querySelector("[data-local]").addEventListener("click", closePopover);
-  view.querySelector("[data-local-new-board]").addEventListener("click", async () => {
+  view.querySelector("[data-ws-new]")?.addEventListener("click", async () => {
     closePopover();
     const store = await import("./store.js");
     await store.createBoard("New board");
+  });
+  view.querySelector("[data-ws-rename]")?.addEventListener("click", () => {
+    closePopover();
+    onRename?.();
+  });
+  view.querySelector("[data-ws-home]")?.addEventListener("click", async () => {
+    closePopover();
+    const home = await import("./home.js");
+    home.showHome();
+  });
+  view.querySelector("[data-ws-trash]")?.addEventListener("click", () => {
+    closePopover();
+    onOpenTrash?.();
   });
 
   await renderLocalWorkspaces(view);

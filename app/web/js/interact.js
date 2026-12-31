@@ -138,6 +138,7 @@ export function initInteractions(refs) {
   cardsEl.addEventListener("focusout", onFocusOut);
   cardsEl.addEventListener("keydown", onCardKeyDown);
   cardsEl.addEventListener("load", onImageLoad, true);
+  initSwatchDragTint();
   for (const eventName of ["timeupdate", "durationchange", "play", "pause", "ended", "volumechange"]) {
     cardsEl.addEventListener(eventName, onAudioMediaEvent, true);
   }
@@ -284,6 +285,86 @@ function onBoardSelectionChange() {
   selection.removeAllRanges();
 }
 
+let activeSwatchTint = null;
+
+function clearSwatchDropStates() {
+  if (!cardsEl) return;
+  for (const el of cardsEl.querySelectorAll(".is-swatch-drop-ready, .is-swatch-drop-target")) {
+    el.classList.remove("is-swatch-drop-ready", "is-swatch-drop-target");
+    if (el.dataset.prevTint !== undefined) {
+      if (el.dataset.prevTint) el.style.setProperty("--note-tint", el.dataset.prevTint);
+      else el.style.removeProperty("--note-tint");
+      el.classList.toggle("has-note-tint", Boolean(el.dataset.prevTint));
+      delete el.dataset.prevTint;
+    }
+  }
+}
+
+function initSwatchDragTint() {
+  if (!cardsEl) return;
+  cardsEl.addEventListener("dragstart", (event) => {
+    const grip = event.target.closest?.("[data-swatch-drag]");
+    if (!grip) return;
+    const hex = grip.dataset.swatchDrag;
+    if (!hex) return;
+    activeSwatchTint = hex;
+    event.dataTransfer?.setData("text/x-khaoyu-swatch", hex);
+    event.dataTransfer?.setData("text/plain", hex);
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+    for (const target of cardsEl.querySelectorAll('.mn-card[data-type="note"], .mn-card[data-type="section"]')) {
+      target.classList.add("is-swatch-drop-ready");
+    }
+  });
+  cardsEl.addEventListener("dragend", () => {
+    activeSwatchTint = null;
+    clearSwatchDropStates();
+  });
+  cardsEl.addEventListener("dragover", (event) => {
+    if (!activeSwatchTint) return;
+    const target = event.target.closest?.('.mn-card[data-type="note"], .mn-card[data-type="section"]');
+    if (!target) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    if (!target.classList.contains("is-swatch-drop-target")) {
+      target.classList.add("is-swatch-drop-target");
+      if (target.dataset.type === "note") {
+        const card = getCard(state.board, target.dataset.id);
+        target.dataset.prevTint = card?.noteColor || "";
+        target.style.setProperty("--note-tint", activeSwatchTint);
+        target.classList.add("has-note-tint");
+      }
+    }
+  });
+  cardsEl.addEventListener("dragleave", (event) => {
+    if (!activeSwatchTint) return;
+    const target = event.target.closest?.(".is-swatch-drop-target");
+    if (!target || target.contains(event.relatedTarget)) return;
+    target.classList.remove("is-swatch-drop-target");
+    if (target.dataset.prevTint !== undefined) {
+      if (target.dataset.prevTint) target.style.setProperty("--note-tint", target.dataset.prevTint);
+      else target.style.removeProperty("--note-tint");
+      target.classList.toggle("has-note-tint", Boolean(target.dataset.prevTint));
+      delete target.dataset.prevTint;
+    }
+  });
+  cardsEl.addEventListener("drop", (event) => {
+    const hex = event.dataTransfer?.getData("text/x-khaoyu-swatch") || activeSwatchTint;
+    if (!hex || !hex.startsWith("#")) return;
+    const target = event.target.closest?.('.mn-card[data-type="note"], .mn-card[data-type="section"]');
+    activeSwatchTint = null;
+    clearSwatchDropStates();
+    if (!target || !state.board) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const card = getCard(state.board, target.dataset.id);
+    if (!card) return;
+    checkpoint("Tint card");
+    if (card.type === "note") card.noteColor = hex;
+    else if (card.type === "section") card.sectionColor = hex;
+    markDirty("board");
+  });
+}
+
 function onViewportMouseDown(event) {
   if (event.button !== 0) return;
   const target = event.target;
@@ -326,11 +407,11 @@ function onWindowPointerDown(event) {
     beginPan(event);
     return;
   }
-  if (event.button === 0 && spaceHeld) {
+  if (event.button === 0 && (spaceHeld || state.tool === "hand")) {
     if (
       !state.board ||
       !eventTargetsViewport(event) ||
-      event.target?.closest?.(".mn-zoom, .mn-inspiration")
+      event.target?.closest?.(".mn-zoom, .mn-zoom-pop, .mn-inspiration, .mn-context-bar")
     ) {
       return;
     }
@@ -342,10 +423,10 @@ function onWindowPointerDown(event) {
 
 function onPointerDown(event) {
   if (!state.board) return;
-  if (event.target.closest(".mn-zoom, .mn-inspiration")) return;
-  // Middle-drag and Space+drag pan are handled in capture phase on window; keep a fallback here
-  // in case a synthetic event is dispatched directly on viewportEl.
-  if (event.button === 1 || (event.button === 0 && spaceHeld)) {
+  if (event.target.closest(".mn-zoom, .mn-zoom-pop, .mn-inspiration, .mn-context-bar")) return;
+  // Middle-drag, Space+drag, and Hand-tool drag pan are handled in capture phase on window; keep a
+  // fallback here in case a synthetic event is dispatched directly on viewportEl.
+  if (event.button === 1 || (event.button === 0 && (spaceHeld || state.tool === "hand"))) {
     event.preventDefault();
     beginPan(event);
     return;
@@ -412,14 +493,15 @@ function onPointerDown(event) {
       card.type !== "drawing" &&
       Boolean(event.target.closest('[data-role="resize"]'));
     const interactive = event.target.closest(
-      'input, textarea, button, a, [contenteditable="true"], [role="button"], .mn-column-title'
+      'input, textarea, button, a, [contenteditable="true"], [role="button"], .mn-column-title, [data-swatch-drag]'
     );
 
-    if (!isResize && !interactive) {
+    if (!isResize && (!interactive || (event.shiftKey && event.target.closest(".mn-color-swatch")))) {
       if (event.shiftKey) toggleSelection(card.id);
       else if (!state.selection.has(card.id)) setSelection([card.id]);
     } else if (!state.selection.has(card.id)) {
-      setSelection([card.id]);
+      if (event.shiftKey) toggleSelection(card.id);
+      else setSelection([card.id]);
     }
 
     if (card.locked) {
@@ -566,17 +648,24 @@ function beginDrag(card, event) {
 
 function beginResize(card, event) {
   suspendViewSettle();
-  checkpoint();
+  checkpoint("Resize card");
   const handle = event.target.closest('[data-role="resize"]')?.dataset.handle || "se";
   if (card.type === "section") {
     const vertical = handle.includes("n") || handle.includes("s");
     const horizontal = handle.includes("e") || handle.includes("w");
-    viewportEl.style.cursor = vertical && horizontal ? "nwse-resize" : vertical ? "ns-resize" : "ew-resize";
+    viewportEl.style.cursor =
+      vertical && horizontal
+        ? handle === "ne" || handle === "sw"
+          ? "nesw-resize"
+          : "nwse-resize"
+        : vertical
+          ? "ns-resize"
+          : "ew-resize";
   } else if (card.type === "column") {
     // Columns and rows derive height from their children, so they resize horizontally only.
     viewportEl.style.cursor = "ew-resize";
   } else {
-    viewportEl.style.cursor = "nwse-resize";
+    viewportEl.style.cursor = handle === "ne" || handle === "sw" ? "nesw-resize" : "nwse-resize";
   }
   const el = cardElement(card.id);
   const zoom = state.view.zoom || 1;
@@ -885,10 +974,12 @@ function onPointerMove(event) {
           card.h = Math.max(gesture.minH, height);
         }
       } else if (isAspectLockedCard(card)) {
-        // Aspect-locked cards (images and sketches) keep their proportions while scaling from both
-        // horizontal and vertical corner drags.
-        const scaleX = (gesture.startW + dx) / Math.max(1, gesture.startW);
-        const scaleY = (gesture.startH + dy) / Math.max(1, gesture.startH);
+        // Aspect-locked cards (images and sketches) keep their proportions while scaling from any
+        // corner drag (nw, ne, sw, se).
+        const signedDx = handle.includes("w") ? -dx : dx;
+        const signedDy = handle.includes("n") ? -dy : dy;
+        const scaleX = (gesture.startW + signedDx) / Math.max(1, gesture.startW);
+        const scaleY = (gesture.startH + signedDy) / Math.max(1, gesture.startH);
         const minScale = Math.max(
           gesture.minW / Math.max(1, gesture.startW),
           gesture.minH / Math.max(1, gesture.startH)
@@ -899,12 +990,16 @@ function onPointerMove(event) {
         if (state.board?.snapToGrid) nextW = Math.max(gesture.minW, snap(nextW));
         card.w = nextW;
         card.h = cardHeightFor(card);
+        if (handle.includes("w")) card.x = gesture.startX + (gesture.startW - card.w);
+        if (handle.includes("n")) card.y = gesture.startY + (gesture.startH - card.h);
       } else {
+        card.x = x;
         card.w = Math.max(gesture.minW, Math.round(width));
         if (gesture.hadCustomHeight || Math.abs(dy) >= 2) {
           const nextH = Math.max(gesture.minH, Math.round(height));
           card.customHeight = nextH;
           card.h = nextH;
+          if (handle.includes("n")) card.y = gesture.startY + (gesture.startH - nextH);
         } else if (CARD_ASPECTS[card.type] || card.aspect) {
           card.h = cardHeightFor(card);
         }
@@ -2640,6 +2735,7 @@ function onClick(event) {
       openBoardCard(card);
       break;
     case "pick-color": {
+      if (event.shiftKey) break;
       const original = /^#[0-9a-f]{6}$/i.test(card.color) ? card.color.toUpperCase() : "#B262C0";
       let changed = false;
       openColorPicker({
@@ -2662,7 +2758,22 @@ function onClick(event) {
       const value = actionEl.dataset.copy || "";
       navigator.clipboard
         .writeText(value)
-        .then(() => toast(`${value} copied`))
+        .then(() => {
+          toast(`${value} copied`);
+          const valBtn = actionEl.closest(".mn-color-code-row")?.querySelector(".mn-color-code-value");
+          if (valBtn && !valBtn.dataset.origVal) {
+            valBtn.dataset.origVal = valBtn.textContent;
+            valBtn.textContent = "Copied";
+            valBtn.classList.add("is-copied");
+            setTimeout(() => {
+              if (valBtn.dataset.origVal) {
+                valBtn.textContent = valBtn.dataset.origVal;
+                delete valBtn.dataset.origVal;
+              }
+              valBtn.classList.remove("is-copied");
+            }, 1100);
+          }
+        })
         .catch(() => toast("Could not copy the color code"));
       break;
     }

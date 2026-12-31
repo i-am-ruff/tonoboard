@@ -80,12 +80,14 @@ import {
   canRedo,
   canUndo,
   checkpoint,
+  computeFitView,
   createBoard,
   exportCurrentBoard,
   markDirty,
   notify,
   openBoard,
   redo,
+  redoLabel,
   refreshBoards,
   removeBoard,
   resolveSaveConflict,
@@ -95,29 +97,129 @@ import {
   state,
   subscribe,
   undo,
+  undoLabel,
 } from "./store.js";
 
 const TOOLS = [
+  { key: "pointer", label: "Select", shortcut: "V", modeTool: "select" },
+  { key: "hand", label: "Hand / Pan", shortcut: "H", modeTool: "hand" },
   { key: "note", type: "note", label: "Note", focus: '[data-field="text"]', shortcut: "N" },
-  { key: "link", type: "link", label: "Link", focus: '[data-field="url"]', shortcut: "L" },
-  { key: "todo", type: "todo", label: "To-do", focus: '[data-field="title"]', shortcut: "T" },
-  { key: "line", label: "Line", shortcut: "A" },
-  { key: "board", label: "Board", shortcut: "G" },
-  { key: "column", type: "column", label: "Column", shortcut: "C" },
-  { key: "section", type: "section", label: "Section", focus: '[data-field="title"]', shortcut: "E" },
+  { key: "link", type: "link", label: "Link", focus: '[data-field="url"]', shortcut: "K" },
+  { key: "todo", type: "todo", label: "To-do", focus: '[data-field="title"]', shortcut: "C" },
+  { key: "line", label: "Line", shortcut: "L", modeTool: "line" },
+  { key: "board", label: "Board", shortcut: "B" },
+  { key: "column", type: "column", label: "Column", shortcut: "G" },
+  { key: "section", type: "section", label: "Section", focus: '[data-field="title"]', shortcut: "S" },
   { key: "comment", type: "comment", label: "Comment", focus: '[data-field="comment-draft"]', shortcut: "M" },
-  { key: "table", type: "table", label: "Table", shortcut: "X" },
-  { key: "sketch", type: "sketch", label: "Sketch", shortcut: "S" },
+  { key: "table", type: "table", label: "Table", shortcut: "E" },
+  { key: "sketch", type: "sketch", label: "Sketch", shortcut: "W" },
   { key: "color", type: "color", label: "Color", shortcut: "O" },
   { key: "document", type: "document", label: "Document", focus: '[data-field="title"]', shortcut: "D" },
-  { key: "audio", type: "audio", label: "Audio", shortcut: "U" },
-  { key: "map", type: "map", label: "Map", shortcut: "P" },
-  { key: "video", type: "video", label: "Video", shortcut: "V" },
-  { key: "heading", type: "heading", label: "Heading", focus: '[data-field="text"]', shortcut: "H" },
+  { key: "audio", type: "audio", label: "Audio", shortcut: "" },
+  { key: "map", type: "map", label: "Map", shortcut: "" },
+  { key: "video", type: "video", label: "Video", shortcut: "" },
+  { key: "heading", type: "heading", label: "Heading", focus: '[data-field="text"]', shortcut: "T" },
   { key: "image", label: "Image", shortcut: "I" },
-  { key: "upload", label: "Upload", shortcut: "W" },
-  { key: "draw", label: "Draw", shortcut: "R" },
+  { key: "upload", label: "Upload", shortcut: "U" },
+  { key: "draw", label: "Draw", shortcut: "P", modeTool: "draw" },
 ];
+
+const DOCK_GROUPS = [
+  [{ slot: "select", keys: ["pointer", "hand"] }],
+  [
+    { slot: "text", keys: ["note", "heading", "todo", "document", "comment"] },
+    { slot: "media", keys: ["image", "upload", "link"] },
+    { slot: "color", keys: ["color"] },
+  ],
+  [
+    { slot: "layout", keys: ["section", "column", "table"] },
+    { slot: "board", keys: ["board"] },
+  ],
+  [
+    { slot: "line", keys: ["line"] },
+    { slot: "draw", keys: ["draw", "sketch"] },
+  ],
+];
+
+let dock2Col = localStorage.getItem("ky.dock2col") === "1";
+let dockSlotChoice = (() => {
+  try {
+    return JSON.parse(localStorage.getItem("ky.dockSlots") || "{}") || {};
+  } catch {
+    return {};
+  }
+})();
+let dockFlyoutEl = null;
+let dockFlyoutSlot = null;
+
+function saveDockSlotChoice() {
+  try {
+    localStorage.setItem("ky.dockSlots", JSON.stringify(dockSlotChoice));
+  } catch {
+    /* ignore storage limits */
+  }
+}
+
+function closeToolFlyout() {
+  if (!dockFlyoutEl) return;
+  dockFlyoutEl.remove();
+  dockFlyoutEl = null;
+  dockFlyoutSlot = null;
+  refs.toolrail?.querySelectorAll(".is-flyout-open").forEach((el) => el.classList.remove("is-flyout-open"));
+  document.removeEventListener("pointerdown", onFlyoutOutside, true);
+  document.removeEventListener("keydown", onFlyoutKey, true);
+}
+
+const onFlyoutOutside = (event) => {
+  if (dockFlyoutEl && !dockFlyoutEl.contains(event.target) && !event.target.closest?.(".mn-tool")) {
+    closeToolFlyout();
+  }
+};
+
+const onFlyoutKey = (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeToolFlyout();
+  }
+};
+
+function openToolFlyout(slotId, tools, anchorBtn) {
+  closeToolFlyout();
+  if (!tools || tools.length <= 1) return;
+  hideToolTooltip();
+  dockFlyoutSlot = slotId;
+  anchorBtn.classList.add("is-flyout-open");
+  const fly = document.createElement("div");
+  fly.className = "mn-tool-flyout";
+  fly.setAttribute("role", "menu");
+  const currentKey = dockSlotChoice[slotId] || tools[0].key;
+  for (const tool of tools) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "mn-tool-flyout-item" + (tool.key === currentKey ? " is-current" : "");
+    item.innerHTML = `<span class="mn-tool-flyout-left">${icon(tool.key, 16)}<span>${toolLabel(tool)}</span></span>${
+      tool.shortcut ? `<span class="mn-tool-flyout-key">${tool.shortcut}</span>` : ""
+    }`;
+    item.addEventListener("click", (event) => {
+      event.stopPropagation();
+      dockSlotChoice[slotId] = tool.key;
+      saveDockSlotChoice();
+      closeToolFlyout();
+      buildToolRail();
+      runTool(tool);
+    });
+    fly.append(item);
+  }
+  document.body.append(fly);
+  const rect = anchorBtn.getBoundingClientRect();
+  const flyH = fly.offsetHeight || 160;
+  const top = Math.max(52, Math.min(window.innerHeight - flyH - 12, rect.top));
+  fly.style.left = `${Math.round(rect.right + 6)}px`;
+  fly.style.top = `${Math.round(top)}px`;
+  dockFlyoutEl = fly;
+  document.addEventListener("pointerdown", onFlyoutOutside, true);
+  document.addEventListener("keydown", onFlyoutKey, true);
+}
 
 function toolLabel(tool) {
   return t(`tool.${tool.key}`, tool.label);
@@ -223,6 +325,12 @@ function initDesignTooltips() {
     hideDesignTip();
   });
   document.addEventListener("pointerdown", hideDesignTip, true);
+  document.addEventListener("click", () => {
+    if (designTipTarget && !designTipTarget.isConnected) {
+      designTipTarget = null;
+      hideDesignTip();
+    }
+  }, true);
   window.addEventListener("scroll", hideDesignTip, true);
   window.addEventListener("resize", hideDesignTip);
 }
@@ -589,140 +697,228 @@ function previewToolColumnDrop(tool, column, event) {
 }
 
 function buildToolRail() {
+  if (!refs.toolrail) return;
+  closeToolFlyout();
   refs.toolrail.innerHTML = "";
+  refs.toolrail.classList.toggle("is-2col", dock2Col);
   const hidden = new Set(getSettings().hiddenTools || []);
+  const byKey = new Map(TOOLS.map((tool) => [tool.key, tool]));
   draggingToolKey = null;
-  for (const tool of orderedTools()) {
-    if (hidden.has(tool.key) || toolDisabledReason(tool.key)) continue;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "mn-tool";
-    button.dataset.tool = tool.key;
-    button.setAttribute("aria-label", toolLabel(tool));
-    button.innerHTML = `<span class="mn-tool-icon">${icon(tool.key === "image" ? "image" : tool.key, 19)}</span><span class="mn-tool-label">${toolLabel(tool)}</span>`;
-    button.addEventListener("click", (event) => {
-      if (Date.now() < suppressToolClickUntil) {
-        event.preventDefault();
-        return;
-      }
-      hideToolTooltip();
-      runTool(tool);
-    });
-    button.addEventListener("pointerenter", () => showToolTooltip(button, tool));
-    button.addEventListener("pointerleave", hideToolTooltip);
-    button.addEventListener("focus", () => showToolTooltip(button, tool));
-    button.addEventListener("blur", hideToolTooltip);
-    button.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || !state.board) return;
-      toolPointerDrag = {
-        tool,
-        button,
-        startX: event.clientX,
-        startY: event.clientY,
-        moved: false,
-        targetTool: null,
-        targetViewport: false,
-        targetColumnId: null,
-      };
-      const onMove = (moveEvent) => {
-        const current = toolPointerDrag;
-        if (!current) return;
-        const distance = Math.hypot(moveEvent.clientX - current.startX, moveEvent.clientY - current.startY);
-        if (!current.moved && distance < 5) return;
-        current.moved = true;
-        hideToolTooltip();
-        button.classList.add("is-dragging-tool");
-        const hoverEl = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
-        const hoverTool = hoverEl?.closest?.(".mn-tool");
-        const hoverColumn = columnAtPoint(moveEvent.clientX, moveEvent.clientY);
-        const viewport = document.getElementById("viewport");
-        current.targetTool =
-          hoverTool && hoverTool !== button ? hoverTool.dataset.tool : null;
-        current.targetColumnId = hoverColumn ? hoverColumn.id : null;
-        current.targetViewport =
-          !current.targetTool && (Boolean(viewport?.contains(hoverEl)) || Boolean(hoverColumn));
-        refs.toolrail
-          .querySelectorAll(".mn-tool")
-          .forEach((el) => el.classList.toggle("is-drop-target", el === hoverTool && el !== button));
-        document.querySelectorAll(".mn-card").forEach((el) => {
-          el.classList.toggle("is-drop-target", el.dataset.id === current.targetColumnId);
-        });
-        const previewingColumn = Boolean(
-          hoverColumn && !current.targetTool && previewToolColumnDrop(current.tool, hoverColumn, moveEvent)
-        );
-        if (previewingColumn) {
-          clearToolDragPreview();
-        } else {
-          clearDropPreview();
-          if (current.targetViewport) {
-            showToolDragPreview(current.tool.key, moveEvent);
-          } else if (toolDropPreviewEl) {
-            toolDropPreviewEl.hidden = true;
-          }
-          if (current.moved && !current.targetTool && !current.targetViewport) {
-            showToolDragPreview(current.tool.key, moveEvent);
-            if (toolDropPreviewEl) toolDropPreviewEl.hidden = true;
-          }
-        }
-      };
-      const onUp = (upEvent) => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        const current = toolPointerDrag;
-        toolPointerDrag = null;
-        if (!current || !current.moved) return;
-        suppressToolClickUntil = Date.now() + 400;
-        button.classList.remove("is-dragging-tool");
-        refs.toolrail
-          .querySelectorAll(".mn-tool")
-          .forEach((el) => el.classList.remove("is-drop-target"));
-        document.querySelectorAll(".mn-card.is-drop-target").forEach((el) =>
-          el.classList.remove("is-drop-target")
-        );
-        clearToolDragPreview();
-        clearDropPreview();
-        if (current.targetTool && current.targetTool !== current.tool.key) {
-          moveTool(current.tool.key, current.targetTool);
-        } else if (current.targetColumnId) {
-          createToolFromDrop(
-            current.tool.key,
-            upEvent.clientX,
-            upEvent.clientY,
-            current.targetColumnId
-          );
-        } else if (current.targetViewport) {
-          createToolFromDrop(current.tool.key, upEvent.clientX, upEvent.clientY);
-        }
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-    });
 
-    refs.toolrail.append(button);
+  const topWrap = document.createElement("div");
+  topWrap.className = "mn-dock-top";
+
+  let renderedGroups = 0;
+  for (const group of DOCK_GROUPS) {
+    const visibleSlots = [];
+    for (const slot of group) {
+      const slotTools = slot.keys
+        .map((key) => byKey.get(key))
+        .filter((tool) => tool && (tool.modeTool === "select" || tool.modeTool === "hand" || (!hidden.has(tool.key) && !toolDisabledReason(tool.key))));
+      if (slotTools.length) visibleSlots.push({ slot: slot.slot, tools: slotTools });
+    }
+    if (!visibleSlots.length) continue;
+
+    if (renderedGroups > 0) {
+      const sep = document.createElement("div");
+      sep.className = "mn-dock-sep";
+      topWrap.append(sep);
+    }
+    renderedGroups += 1;
+
+    const grpEl = document.createElement("div");
+    grpEl.className = "mn-dock-group";
+
+    for (const entry of visibleSlots) {
+      const activeKey = dockSlotChoice[entry.slot];
+      const tool = entry.tools.find((item) => item.key === activeKey) || entry.tools[0];
+      const hasSub = entry.tools.length > 1;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "mn-tool" + (hasSub ? " has-sub" : "");
+      button.dataset.tool = tool.key;
+      button.dataset.slot = entry.slot;
+      button.setAttribute("aria-label", toolLabel(tool));
+      button.innerHTML = `<span class="mn-tool-icon">${icon(tool.key, 18)}</span>`;
+
+      let holdTimer = 0;
+      let openedByHold = false;
+      const clearHold = () => {
+        clearTimeout(holdTimer);
+        holdTimer = 0;
+      };
+
+      button.addEventListener("click", (event) => {
+        if (Date.now() < suppressToolClickUntil) {
+          event.preventDefault();
+          return;
+        }
+        if (openedByHold) {
+          openedByHold = false;
+          return;
+        }
+        hideToolTooltip();
+        // Re-clicking an already-active mode slot with sub-tools opens its flyout shelf.
+        const isCurrentMode =
+          (tool.modeTool && (state.tool || "select") === tool.modeTool) ||
+          (entry.slot === "select" && (state.tool === "select" || state.tool === "hand" || !state.tool) && (tool.modeTool === (state.tool || "select")));
+        if (hasSub && isCurrentMode && dockFlyoutSlot !== entry.slot) {
+          openToolFlyout(entry.slot, entry.tools, button);
+          return;
+        }
+        if (dockFlyoutSlot === entry.slot) {
+          closeToolFlyout();
+          return;
+        }
+        runTool(tool);
+      });
+
+      button.addEventListener("contextmenu", (event) => {
+        if (!hasSub) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openToolFlyout(entry.slot, entry.tools, button);
+      });
+
+      button.addEventListener("pointerenter", () => {
+        if (dockFlyoutSlot !== entry.slot) showToolTooltip(button, tool);
+      });
+      button.addEventListener("pointerleave", () => {
+        clearHold();
+        hideToolTooltip();
+      });
+      button.addEventListener("focus", () => {
+        if (dockFlyoutSlot !== entry.slot) showToolTooltip(button, tool);
+      });
+      button.addEventListener("blur", hideToolTooltip);
+
+      button.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || !state.board) return;
+        openedByHold = false;
+        if (hasSub) {
+          holdTimer = window.setTimeout(() => {
+            openedByHold = true;
+            openToolFlyout(entry.slot, entry.tools, button);
+          }, 260);
+        }
+        // Only card-creating tools drag onto the canvas/column.
+        if (tool.modeTool === "select" || tool.modeTool === "hand") {
+          window.addEventListener("pointerup", clearHold, { once: true });
+          return;
+        }
+        toolPointerDrag = {
+          tool,
+          button,
+          startX: event.clientX,
+          startY: event.clientY,
+          moved: false,
+          targetTool: null,
+          targetViewport: false,
+          targetColumnId: null,
+        };
+        const onMove = (moveEvent) => {
+          const current = toolPointerDrag;
+          if (!current) return;
+          const distance = Math.hypot(moveEvent.clientX - current.startX, moveEvent.clientY - current.startY);
+          if (!current.moved && distance < 5) return;
+          clearHold();
+          current.moved = true;
+          hideToolTooltip();
+          button.classList.add("is-dragging-tool");
+          const hoverEl = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
+          const hoverColumn = columnAtPoint(moveEvent.clientX, moveEvent.clientY);
+          const viewport = document.getElementById("viewport");
+          current.targetColumnId = hoverColumn ? hoverColumn.id : null;
+          current.targetViewport = Boolean(viewport?.contains(hoverEl)) || Boolean(hoverColumn);
+          document.querySelectorAll(".mn-card").forEach((el) => {
+            el.classList.toggle("is-drop-target", el.dataset.id === current.targetColumnId);
+          });
+          const previewingColumn = Boolean(
+            hoverColumn && previewToolColumnDrop(current.tool, hoverColumn, moveEvent)
+          );
+          if (previewingColumn) {
+            clearToolDragPreview();
+          } else {
+            clearDropPreview();
+            if (current.targetViewport) {
+              showToolDragPreview(current.tool.key, moveEvent);
+            } else if (toolDropPreviewEl) {
+              toolDropPreviewEl.hidden = true;
+            }
+          }
+        };
+        const onUp = (upEvent) => {
+          clearHold();
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          const current = toolPointerDrag;
+          toolPointerDrag = null;
+          if (!current || !current.moved) return;
+          suppressToolClickUntil = Date.now() + 350;
+          button.classList.remove("is-dragging-tool");
+          document.querySelectorAll(".mn-card.is-drop-target").forEach((el) =>
+            el.classList.remove("is-drop-target")
+          );
+          clearToolDragPreview();
+          clearDropPreview();
+          if (current.targetColumnId) {
+            createToolFromDrop(current.tool.key, upEvent.clientX, upEvent.clientY, current.targetColumnId);
+          } else if (current.targetViewport) {
+            createToolFromDrop(current.tool.key, upEvent.clientX, upEvent.clientY);
+          }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+
+      grpEl.append(button);
+    }
+    topWrap.append(grpEl);
   }
-  const spacer = document.createElement("div");
-  spacer.className = "mn-rail-spacer";
-  const trash = document.createElement("button");
-  trash.type = "button";
-  trash.className = "mn-tool mn-trash";
-  trash.setAttribute("aria-label", "Delete selected");
-  trash.innerHTML = `<span class="mn-tool-icon">${icon("trash", 18)}</span><span class="mn-tool-label">${t(
-    "topbar.trash"
-  )}</span>`;
-  trash.addEventListener("click", () => {
+
+  // Bottom dock configuration control: 1-col / 2-col layout switch under a divider.
+  const bottomWrap = document.createElement("div");
+  bottomWrap.className = "mn-dock-bottom";
+  const bottomSep = document.createElement("div");
+  bottomSep.className = "mn-dock-sep";
+  const colsBtn = document.createElement("button");
+  colsBtn.type = "button";
+  colsBtn.className = "mn-dock-cols-btn";
+  colsBtn.setAttribute("aria-label", dock2Col ? "Single-column dock" : "Two-column dock");
+  colsBtn.innerHTML = icon(dock2Col ? "cols1" : "cols2", 15);
+  colsBtn.addEventListener("click", () => {
+    dock2Col = !dock2Col;
+    localStorage.setItem("ky.dock2col", dock2Col ? "1" : "0");
     hideToolTooltip();
-    if (state.selection.size || state.connectionSelection) deleteSelected();
-    else openTrashPanel();
+    buildToolRail();
   });
-  trash.addEventListener("pointerenter", () => showToolTooltip(trash, { label: "Trash / Delete selected", shortcut: "Del" }));
-  trash.addEventListener("pointerleave", hideToolTooltip);
-  trash.addEventListener("focus", () => showToolTooltip(trash, { label: "Delete selected", shortcut: "Del" }));
-  trash.addEventListener("blur", hideToolTooltip);
-  refs.toolrail.append(spacer, trash);
+  colsBtn.addEventListener("pointerenter", () =>
+    showToolTooltip(colsBtn, { label: dock2Col ? "Single-column dock" : "Two-column dock", shortcut: "" })
+  );
+  colsBtn.addEventListener("pointerleave", hideToolTooltip);
+  bottomWrap.append(bottomSep, colsBtn);
+
+  refs.toolrail.append(topWrap, bottomWrap);
+  updateToolState();
 }
 
 function runTool(tool) {
   if (!state.board) return;
+  if (tool.key === "pointer") {
+    state.tool = "select";
+    state.lineFrom = null;
+    state.drawMode = null;
+    notify("tool");
+    return;
+  }
+  if (tool.key === "hand") {
+    state.tool = state.tool === "hand" ? "select" : "hand";
+    state.lineFrom = null;
+    state.drawMode = null;
+    if (state.tool === "hand" && state.selection.size) setSelection([]);
+    notify("tool");
+    return;
+  }
   const disabled = toolDisabledReason(tool.key);
   if (disabled) {
     toast(disabled);
@@ -731,6 +927,7 @@ function runTool(tool) {
   if (tool.key === "line") {
     state.tool = state.tool === "line" ? "select" : "line";
     state.lineFrom = null;
+    if (state.tool === "line" && state.selection.size) setSelection([]);
     notify("tool");
     return;
   }
@@ -741,13 +938,15 @@ function runTool(tool) {
     } else {
       state.tool = "draw";
       state.drawMode = "pen";
+      if (state.selection.size) setSelection([]);
     }
     notify("tool");
     return;
   }
-  if (state.tool === "draw") {
+  if (state.tool !== "select") {
     state.tool = "select";
     state.drawMode = null;
+    state.lineFrom = null;
     notify("tool");
   }
   if (tool.key === "image") {
@@ -976,6 +1175,8 @@ function buildCommands() {
     });
   }
   commands.push(
+    { id: "file.home", label: "All boards (Home)", group: "File", icon: "board", run: () => showHome() },
+    { id: "file.new-board", label: "New board", group: "File", icon: "plus", run: () => createBoard("New board") },
     { id: "file.templates", label: t("menu.templates"), group: "File", icon: "grid", run: openTemplateLibrary },
     { id: "file.export", label: t("menu.export"), group: "File", icon: "download", run: exportBoardToFile },
     { id: "file.import", label: t("menu.import"), group: "File", icon: "upload", run: importBoardFile },
@@ -983,7 +1184,7 @@ function buildCommands() {
     { id: "file.integrity", label: t("menu.integrity"), group: "File", icon: "shield", run: checkDatabaseIntegrity },
     { id: "file.restore", label: t("menu.restore"), group: "File", icon: "database", run: restoreFromBackup },
     ...state.boards
-      .filter((board) => board.id !== state.board?.id)
+      .filter((board) => board.id !== state.board?.id && !board.trashedAt && !board.archivedAt)
       .slice(0, 5)
       .map((board) => ({
         id: `file.recent.${board.id}`,
@@ -992,11 +1193,12 @@ function buildCommands() {
         icon: "board",
         run: () => openBoard(board.id),
       })),
-    { id: "file.settings", label: t("menu.settings"), group: "File", icon: "settings", run: () => openSettingsPage() },
+    { id: "file.settings", label: t("menu.settings"), group: "File", icon: "settings", shortcut: "Ctrl+,", run: () => openSettingsPage() },
     { id: "edit.undo", label: t("menu.undo"), group: "Edit", icon: "undo", shortcut: "Ctrl+Z", run: undo },
     { id: "edit.redo", label: t("menu.redo"), group: "Edit", icon: "redo", shortcut: "Ctrl+Shift+Z", run: redo },
     { id: "edit.select-all", label: t("menu.selectAll"), group: "Edit", icon: "check", shortcut: "Ctrl+A", run: () => selectAllCards() },
     { id: "edit.duplicate", label: t("menu.duplicate"), group: "Edit", icon: "copy", shortcut: "Ctrl+D", run: () => duplicateSelected() },
+    { id: "edit.trash", label: "Open board trash", group: "Edit", icon: "trash", run: () => openTrashPanel() },
     {
       id: "edit.clear-clipboard",
       label: t("menu.clearClipboard"),
@@ -1010,7 +1212,9 @@ function buildCommands() {
     { id: "edit.delete", label: t("menu.delete"), group: "Edit", icon: "trash", shortcut: "Del", run: () => deleteSelected() },
     { id: "view.zoom-in", label: t("menu.zoomIn"), group: "View", icon: "zoom", shortcut: "Ctrl+=", run: () => zoomBy(1.2) },
     { id: "view.zoom-out", label: t("menu.zoomOut"), group: "View", icon: "zoom", shortcut: "Ctrl+-", run: () => zoomBy(1 / 1.2) },
-    { id: "view.zoom-reset", label: t("menu.resetZoom"), group: "View", icon: "zoom", shortcut: "Ctrl+0", run: () => zoomBy(1 / state.view.zoom) },
+    { id: "view.zoom-reset", label: t("menu.resetZoom"), group: "View", icon: "zoom", shortcut: "Ctrl+0", run: () => setZoomExact(1) },
+    { id: "view.zoom-fit", label: "Fit board to view", group: "View", icon: "zoom", shortcut: "Shift+1", run: () => fitBoardToView() },
+    { id: "view.zoom-selection", label: "Zoom to selection", group: "View", icon: "zoom", shortcut: "Shift+2", run: () => zoomToSelection() },
     { id: "view.app-zoom-in", label: t("menu.appZoomIn"), group: "View", icon: "zoom", shortcut: "Ctrl+Alt+=", run: () => changeAppZoom(1) },
     { id: "view.app-zoom-out", label: t("menu.appZoomOut"), group: "View", icon: "zoom", shortcut: "Ctrl+Alt+-", run: () => changeAppZoom(-1) },
     { id: "view.app-zoom-reset", label: t("menu.appZoomReset"), group: "View", icon: "zoom", shortcut: "Ctrl+Alt+0", run: () => changeAppZoom(0) },
@@ -1042,57 +1246,119 @@ function buildCommands() {
   return commands;
 }
 
-function buildMenuBar() {
-  const bar = refs.menubar;
-  if (!bar) return;
-  const left = bar.querySelector(".mn-menubar-left") || bar;
-  const logo = left.querySelector(".mn-logo");
-  left.innerHTML = "";
-  if (logo) left.append(logo);
-  for (const [groupKey, labelKey] of [
+let appMenuEl = null;
+let appMenuActiveCat = "File";
+
+function closeAppMenu() {
+  if (!appMenuEl) return;
+  appMenuEl.remove();
+  appMenuEl = null;
+  refs.homeBtn?.classList.remove("is-open");
+  document.removeEventListener("pointerdown", onAppMenuOutside, true);
+  document.removeEventListener("keydown", onAppMenuKey, true);
+}
+
+const onAppMenuOutside = (event) => {
+  if (appMenuEl && !appMenuEl.contains(event.target) && !refs.homeBtn?.contains(event.target)) {
+    closeAppMenu();
+  }
+};
+
+const onAppMenuKey = (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeAppMenu();
+  }
+};
+
+function renderAppMenuContents(rootEl) {
+  const groups = [
     ["File", "menu.file"],
     ["Edit", "menu.edit"],
     ["Tools", "menu.tools"],
     ["View", "menu.view"],
     ["Help", "menu.help"],
-  ]) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "mn-menubar-btn";
-    button.textContent = t(labelKey);
-    button.addEventListener("click", () => {
-      const rect = button.getBoundingClientRect();
-      const items = buildCommands()
-        .filter((command) => command.group === groupKey)
-        .map((command) => ({
-          text: command.label,
-          kbd: command.shortcut,
-          disabled: command.disabled,
-          onClick: command.run,
-        }));
-      openMenu(rect.left, rect.bottom + 4, items);
+  ];
+  const allCommands = buildCommands();
+  rootEl.innerHTML = "";
+  for (const [groupKey, labelKey] of groups) {
+    const wrap = document.createElement("div");
+    wrap.className = "mn-appmenu-cat";
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "mn-appmenu-item" + (appMenuActiveCat === groupKey ? " is-active" : "");
+    row.innerHTML = `<span>${escapeText(t(labelKey))}</span>${icon("chevronRight", 13)}`;
+    row.addEventListener("mouseenter", () => {
+      if (appMenuActiveCat !== groupKey) {
+        appMenuActiveCat = groupKey;
+        renderAppMenuContents(rootEl);
+      }
     });
-    left.append(button);
+    row.addEventListener("click", (event) => {
+      event.stopPropagation();
+      appMenuActiveCat = groupKey;
+      renderAppMenuContents(rootEl);
+    });
+    wrap.append(row);
+
+    if (appMenuActiveCat === groupKey) {
+      const sub = document.createElement("div");
+      sub.className = "mn-appmenu-sub";
+      const items = allCommands.filter((command) => command.group === groupKey && !command.disabled);
+      for (const cmd of items) {
+        const subBtn = document.createElement("button");
+        subBtn.type = "button";
+        subBtn.className = "mn-appmenu-item";
+        subBtn.innerHTML = `<span>${escapeText(cmd.label)}</span>${
+          cmd.shortcut ? `<span class="mn-appmenu-kbd">${escapeText(cmd.shortcut)}</span>` : ""
+        }`;
+        subBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          closeAppMenu();
+          cmd.run();
+        });
+        sub.append(subBtn);
+      }
+      wrap.append(sub);
+    }
+    rootEl.append(wrap);
   }
-  if (bridge.webInfo) {
-    const badge = document.createElement("a");
-    badge.className = "mn-web-badge";
-    badge.href = "/status";
-    badge.target = "_blank";
-    badge.rel = "noreferrer";
-    badge.textContent = `${bridge.webInfo.host}:${bridge.webInfo.port}`;
-    badge.title = `Web mode: ${bridge.webInfo.url}`;
-    left.append(badge);
+}
+
+function openAppMenu() {
+  if (appMenuEl) {
+    closeAppMenu();
+    return;
   }
+  closeMenu();
+  closeZoomPresets();
+  appMenuActiveCat = "File";
+  const el = document.createElement("div");
+  el.className = "mn-appmenu-pop";
+  el.setAttribute("role", "menu");
+  const rect = refs.homeBtn?.getBoundingClientRect();
+  el.style.left = `${Math.round(rect ? rect.left : 10)}px`;
+  el.style.top = `${Math.round((rect ? rect.bottom : 42) + 6)}px`;
+  renderAppMenuContents(el);
+  document.body.append(el);
+  appMenuEl = el;
+  refs.homeBtn?.classList.add("is-open");
+  document.addEventListener("pointerdown", onAppMenuOutside, true);
+  document.addEventListener("keydown", onAppMenuKey, true);
+}
+
+function buildMenuBar() {
+  const chev = refs.homeBtn?.querySelector(".mn-appmenu-chev");
+  if (chev) chev.innerHTML = icon("chevronDown", 12);
 }
 
 function wireMenuBar() {
   buildMenuBar();
   const search = refs.commandSearchBtn;
   if (search) {
-    search.innerHTML = `${icon("search", 13)}<span>${t(
+    search.innerHTML = `${icon("search", 14)}<span>${t(
       "topbar.search"
-    )}</span><kbd>Ctrl K</kbd>`;
+    )}</span><kbd class="mn-cmd-kbd">Ctrl+K</kbd>`;
     search.addEventListener("click", () => openCommandPalette());
   }
 }
@@ -1191,44 +1457,167 @@ function refreshTopbarLanguage() {
 
 function wireTopbar() {
   const el = refs;
-  el.undoBtn.innerHTML = icon("undo", 16);
-  el.redoBtn.innerHTML = icon("redo", 16);
-  el.helpBtn.innerHTML = icon("help", 16);
-  el.settingsBtn.innerHTML = icon("settings", 16);
-  el.themeBtn.innerHTML = icon("sun", 16);
-  if (el.languageBtn) el.languageBtn.innerHTML = icon("globe", 16);
+  if (el.undoBtn) {
+    el.undoBtn.innerHTML = icon("undo", 16);
+    el.undoBtn.addEventListener("click", undo);
+  }
+  if (el.redoBtn) {
+    el.redoBtn.innerHTML = icon("redo", 16);
+    el.redoBtn.addEventListener("click", redo);
+  }
+  if (el.helpBtn) {
+    el.helpBtn.innerHTML = icon("help", 16);
+    el.helpBtn.addEventListener("click", openHelpModal);
+  }
+  if (el.settingsBtn) {
+    el.settingsBtn.innerHTML = icon("settings", 16);
+    el.settingsBtn.addEventListener("click", () => openSettingsPage());
+  }
+  if (el.themeBtn) {
+    el.themeBtn.innerHTML = icon("sun", 16);
+    el.themeBtn.addEventListener("click", () => {
+      const next = state.theme === "light" || state.theme === "softLight" ? "dark" : "light";
+      setTheme(next);
+    });
+  }
+  if (el.languageBtn) {
+    el.languageBtn.innerHTML = icon("globe", 16);
+    el.languageBtn.title = t("general.language");
+    el.languageBtn.setAttribute("aria-label", t("general.language"));
+    el.languageBtn.addEventListener("click", () => {
+      if (languagePopover) closeLanguagePopover();
+      else openLanguagePopover(el.languageBtn);
+    });
+  }
   if (el.templateBtn) {
     el.templateBtn.innerHTML = `${icon("grid", 14)}<span>Workspace</span>`;
-    el.templateBtn.title = "Workspace and local boards";
-    el.templateBtn.addEventListener("click", () => openWorkspacePopover(el.templateBtn));
+    el.templateBtn.title = "Boards";
+    el.templateBtn.addEventListener("click", () =>
+      openWorkspacePopover(el.templateBtn, { onOpenTrash: openTrashPanel })
+    );
   }
-  el.commentCount.innerHTML = `${icon("comment", 14)}<span>0</span>`;
-  el.homeBtn.addEventListener("click", () => openTemplateLibrary());
-  el.undoBtn.addEventListener("click", undo);
-  el.redoBtn.addEventListener("click", redo);
-  el.helpBtn.addEventListener("click", openHelpModal);
-  el.settingsBtn.addEventListener("click", () => openSettingsPage());
-  el.themeBtn.addEventListener("click", () => {
-    const next = state.theme === "light" || state.theme === "softLight" ? "dark" : "light";
-    setTheme(next);
-  });
-  if (el.languageBtn) {
-    const refreshLanguageButton = () => {
-      el.languageBtn.disabled = false;
-      el.languageBtn.removeAttribute("aria-disabled");
-      el.languageBtn.title = t("general.language");
-      el.languageBtn.setAttribute("aria-label", t("general.language"));
-    };
-    refreshLanguageButton();
-    el.languageBtn.addEventListener("click", () => {
-      if (languagePopover) {
-        closeLanguagePopover();
-        return;
-      }
-      openLanguagePopover(el.languageBtn);
+  if (el.commentCount) el.commentCount.innerHTML = `${icon("comment", 15)}<span>0</span>`;
+  if (el.homeBtn) {
+    el.homeBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openAppMenu();
     });
   }
   refreshTopbarLanguage();
+}
+
+let zoomPresetsEl = null;
+
+function closeZoomPresets() {
+  if (!zoomPresetsEl) return;
+  zoomPresetsEl.remove();
+  zoomPresetsEl = null;
+  document.removeEventListener("pointerdown", onZoomPresetsOutside, true);
+  document.removeEventListener("keydown", onZoomPresetsKey, true);
+}
+
+const onZoomPresetsOutside = (event) => {
+  if (zoomPresetsEl && !zoomPresetsEl.contains(event.target) && !refs.zoomLabel?.contains(event.target)) {
+    closeZoomPresets();
+  }
+};
+
+const onZoomPresetsKey = (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeZoomPresets();
+  }
+};
+
+function setZoomExact(targetZoom) {
+  if (!state.board) return;
+  const viewport = document.getElementById("viewport");
+  const rect = viewport.getBoundingClientRect();
+  const px = rect.width / 2;
+  const py = rect.height / 2;
+  const worldX = (px - state.view.x) / state.view.zoom;
+  const worldY = (py - state.view.y) / state.view.zoom;
+  const zoom = Math.min(4, Math.max(0.15, targetZoom));
+  state.view.zoom = zoom;
+  state.view.x = px - worldX * zoom;
+  state.view.y = py - worldY * zoom;
+  beginViewGesture();
+  notify("view");
+  renderView();
+}
+
+export function fitBoardToView(cardIds = null) {
+  if (!state.board) return;
+  const fit = computeFitView(state.board, { cardIds, maxZoom: cardIds ? 1.35 : 1 });
+  if (!fit) {
+    setZoomExact(1);
+    return;
+  }
+  state.view.x = fit.x;
+  state.view.y = fit.y;
+  state.view.zoom = fit.zoom;
+  beginViewGesture();
+  notify("view");
+  renderView();
+}
+
+function zoomToSelection() {
+  if (!state.board || !state.selection.size) {
+    fitBoardToView();
+    return;
+  }
+  fitBoardToView(state.selection);
+}
+
+function openZoomPresets() {
+  if (zoomPresetsEl) {
+    closeZoomPresets();
+    return;
+  }
+  closeAppMenu();
+  const pop = document.createElement("div");
+  pop.className = "mn-zoom-pop";
+  const curPct = Math.round(state.view.zoom * 100);
+  const presets = [50, 75, 100, 150, 200];
+  for (const pct of presets) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mn-zoom-pop-item" + (Math.abs(curPct - pct) <= 2 ? " is-active" : "");
+    btn.innerHTML = `<span>${pct}%</span>${Math.abs(curPct - pct) <= 2 ? '<span class="mn-zoom-pop-dot">●</span>' : ""}`;
+    btn.addEventListener("click", () => {
+      closeZoomPresets();
+      setZoomExact(pct / 100);
+    });
+    pop.append(btn);
+  }
+  const sep = document.createElement("div");
+  sep.className = "mn-zoom-pop-sep";
+  pop.append(sep);
+  const fitBtn = document.createElement("button");
+  fitBtn.type = "button";
+  fitBtn.className = "mn-zoom-pop-item";
+  fitBtn.innerHTML = `<span>Fit board to view</span><span class="mn-zoom-pop-kbd">Shift+1</span>`;
+  fitBtn.addEventListener("click", () => {
+    closeZoomPresets();
+    fitBoardToView();
+  });
+  const selBtn = document.createElement("button");
+  selBtn.type = "button";
+  selBtn.className = "mn-zoom-pop-item";
+  selBtn.disabled = !state.selection.size;
+  selBtn.innerHTML = `<span>Zoom to selection</span><span class="mn-zoom-pop-kbd">Shift+2</span>`;
+  selBtn.addEventListener("click", () => {
+    closeZoomPresets();
+    zoomToSelection();
+  });
+  pop.append(fitBtn, selBtn);
+  document.body.append(pop);
+  const rect = refs.zoomBar.getBoundingClientRect();
+  pop.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
+  pop.style.bottom = `${Math.round(window.innerHeight - rect.top + 8)}px`;
+  zoomPresetsEl = pop;
+  document.addEventListener("pointerdown", onZoomPresetsOutside, true);
+  document.addEventListener("keydown", onZoomPresetsKey, true);
 }
 
 function wireZoom() {
@@ -1238,11 +1627,9 @@ function wireZoom() {
     const action = button.dataset.zoom;
     if (action === "in") zoomBy(1.2);
     else if (action === "out") zoomBy(1 / 1.2);
-    else {
-      state.view.zoom = 1;
-      notify("view");
-      renderView();
-    }
+    else if (action === "fit") fitBoardToView();
+    else if (action === "presets") openZoomPresets();
+    else setZoomExact(1);
   });
 }
 
@@ -1275,6 +1662,23 @@ function zoomBy(factor) {
 
 // ------------------------------------------------------------------ store events
 
+function updateHistoryButtons() {
+  if (refs.undoBtn) {
+    refs.undoBtn.disabled = !canUndo();
+    const uLabel = undoLabel();
+    const title = uLabel ? `Undo: ${uLabel} (Ctrl+Z)` : "Undo (Ctrl+Z)";
+    refs.undoBtn.title = title;
+    if (refs.undoBtn.dataset.mnTitle) refs.undoBtn.dataset.mnTitle = title;
+  }
+  if (refs.redoBtn) {
+    refs.redoBtn.disabled = !canRedo();
+    const rLabel = redoLabel();
+    const title = rLabel ? `Redo: ${rLabel} (Ctrl+Shift+Z)` : "Redo (Ctrl+Shift+Z)";
+    refs.redoBtn.title = title;
+    if (refs.redoBtn.dataset.mnTitle) refs.redoBtn.dataset.mnTitle = title;
+  }
+}
+
 function onStoreEvent(kind) {
   switch (kind) {
     case "save":
@@ -1284,8 +1688,7 @@ function onStoreEvent(kind) {
       updateZoomLabel();
       break;
     case "history":
-      refs.undoBtn.disabled = !canUndo();
-      refs.redoBtn.disabled = !canRedo();
+      updateHistoryButtons();
       break;
     case "tool":
       updateToolState();
@@ -1307,15 +1710,17 @@ function updateAll() {
   updateZoomLabel();
   updateTitle();
   updateToolState();
-  refs.undoBtn.disabled = !canUndo();
-  refs.redoBtn.disabled = !canRedo();
-  const themeName = state.theme === "dark" || state.theme === "softDark" ? "sun" : "moon";
-  refs.themeBtn.innerHTML = icon(themeName, 16);
+  updateHistoryButtons();
+  if (refs.themeBtn) {
+    const themeName = state.theme === "dark" || state.theme === "softDark" ? "sun" : "moon";
+    refs.themeBtn.innerHTML = icon(themeName, 16);
+  }
   document.getElementById("app").hidden = homeVisible();
 }
 
 function updateSaveState() {
   const label = refs.saveState;
+  if (!label) return;
   const map = {
     saved: "Saved",
     saving: "Saving...",
@@ -1323,7 +1728,12 @@ function updateSaveState() {
     error: "Save failed",
     conflict: "Conflict",
   };
-  label.textContent = map[state.saveState] || "";
+  const text = map[state.saveState] || "";
+  if (state.saveState === "saved") {
+    label.innerHTML = `${icon("check", 11)}<span>${text}</span>`;
+  } else {
+    label.textContent = text;
+  }
   label.classList.toggle("is-error", state.saveState === "error" || state.saveState === "conflict");
 }
 
@@ -1361,18 +1771,29 @@ function renderBreadcrumb() {
   }
   const path = boardPath();
   container.innerHTML = "";
+
+  // Always start with clickable Home so users can return to the boards overview in 1 click.
+  const homeCrumb = document.createElement("button");
+  homeCrumb.type = "button";
+  homeCrumb.className = "mn-crumb mn-crumb-home";
+  homeCrumb.textContent = "Home";
+  homeCrumb.title = "All boards";
+  homeCrumb.addEventListener("click", () => showHome());
+  container.append(homeCrumb);
+
   path.forEach((board, index) => {
     const sep = document.createElement("span");
     sep.className = "mn-crumb-sep";
     sep.textContent = "/";
     container.append(sep);
 
+    const isLast = index === path.length - 1;
     const crumb = document.createElement("button");
     crumb.type = "button";
-    crumb.className = "mn-crumb" + (index === path.length - 1 ? " is-current" : "");
+    crumb.className = "mn-crumb" + (isLast ? " is-current" : "");
     crumb.dataset.id = board.id;
-    crumb.textContent = board.title || "Untitled";
-    if (index !== path.length - 1) {
+    if (!isLast) {
+      crumb.textContent = board.title || "Untitled";
       let navigating = false;
       const navigate = async () => {
         if (navigating) return;
@@ -1380,8 +1801,6 @@ function renderBreadcrumb() {
         await openBoard(board.id);
         navigating = false;
       };
-      // Navigate on mousedown so a pending inline edit (whose blur rebuilds the breadcrumb) cannot
-      // swallow the click before it reaches the crumb button.
       crumb.addEventListener("mousedown", (event) => {
         if (event.button !== 0) return;
         event.preventDefault();
@@ -1389,8 +1808,19 @@ function renderBreadcrumb() {
       });
       crumb.addEventListener("click", navigate);
     } else {
-      crumb.title = "Double click to rename";
-      crumb.addEventListener("dblclick", () => startRenameBoard(crumb));
+      crumb.innerHTML = `<span>${escapeText(board.title || "Untitled")}</span>${icon("chevronDown", 13)}`;
+      crumb.title = "Switch board or double-click to rename";
+      crumb.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openWorkspacePopover(crumb, {
+          onOpenTrash: openTrashPanel,
+          onRename: () => startRenameBoard(crumb),
+        });
+      });
+      crumb.addEventListener("dblclick", (event) => {
+        event.stopPropagation();
+        startRenameBoard(crumb);
+      });
     }
     container.append(crumb);
   });
@@ -1459,14 +1889,22 @@ function startRenameBoard(crumb) {
 }
 
 function updateToolState() {
+  const activeMode = state.tool || "select";
   for (const button of refs.toolrail.querySelectorAll(".mn-tool")) {
     const key = button.dataset.tool;
-    button.classList.toggle("is-selected-tool", state.tool === "line" && key === "line");
+    const isActive =
+      (activeMode === "select" && key === "pointer") ||
+      (activeMode === "hand" && key === "hand") ||
+      (activeMode === "line" && key === "line") ||
+      (activeMode === "draw" && key === "draw");
+    button.classList.toggle("is-selected-tool", isActive);
   }
-  document.getElementById("viewport").classList.toggle(
-    "is-line-tool",
-    state.tool === "line"
-  );
+  const viewport = document.getElementById("viewport");
+  if (viewport) {
+    viewport.classList.toggle("is-line-tool", activeMode === "line");
+    viewport.classList.toggle("is-hand-tool", activeMode === "hand");
+    viewport.classList.toggle("is-draw-tool", activeMode === "draw");
+  }
 }
 
 // ------------------------------------------------------------------ globals
@@ -1545,6 +1983,39 @@ function wireGlobalEvents() {
     pickFile("audio/*", (file) => attachAudio(cardId, file));
   });
 
+  window.addEventListener("mn:mcp-sync", (event) => {
+    const detail = event.detail || {};
+    if (refs.mcpStatus) refs.mcpStatus.hidden = false;
+    const changed = Array.isArray(detail.changedIds) ? detail.changedIds : [];
+    requestAnimationFrame(() => {
+      for (const id of changed) {
+        const el = cardElement(id);
+        if (!el) continue;
+        el.classList.remove("is-mcp-pulse");
+        void el.offsetWidth;
+        el.classList.add("is-mcp-pulse");
+      }
+    });
+    toastWithActions(detail.summary || "MCP updated board", [
+      ...(changed.length
+        ? [
+            {
+              label: "Show",
+              primary: true,
+              onClick: () => {
+                setSelection(changed);
+                fitBoardToView(new Set(changed));
+              },
+            },
+          ]
+        : []),
+      {
+        label: "Undo",
+        onClick: () => undo(),
+      },
+    ]);
+  });
+
   document.addEventListener("paste", onPaste);
   const viewport = document.getElementById("viewport");
   viewport.addEventListener("dragover", onViewportDragOver);
@@ -1585,9 +2056,10 @@ function onShortcut(event) {
   if (event.key === "Escape") {
     closeTransient();
     if (typing) return;
-    if (state.tool === "line") {
+    if (state.tool && state.tool !== "select") {
       state.tool = "select";
       state.lineFrom = null;
+      state.drawMode = null;
       notify("tool");
       return;
     }
@@ -1599,6 +2071,22 @@ function onShortcut(event) {
   }
 
   if (typing) return;
+
+  if (mod && event.key === ",") {
+    event.preventDefault();
+    openSettingsPage();
+    return;
+  }
+  if (!mod && !event.altKey && event.shiftKey && event.code === "Digit1") {
+    event.preventDefault();
+    fitBoardToView();
+    return;
+  }
+  if (!mod && !event.altKey && event.shiftKey && event.code === "Digit2") {
+    event.preventDefault();
+    zoomToSelection();
+    return;
+  }
 
   if (mod && event.key.toLowerCase() === "g" && canWrapInColumn([...state.selection])) {
     event.preventDefault();
@@ -1746,6 +2234,9 @@ function onShortcut(event) {
 
 function closeTransient() {
   closeMenu();
+  closeAppMenu();
+  closeToolFlyout();
+  closeZoomPresets();
   closeModal();
 }
 
@@ -2077,29 +2568,66 @@ function openDocumentation() {
 }
 
 function openHelpModal() {
-  const rows = [
-    ["Pan", "Space + drag, middle drag, wheel"],
-    ["Zoom", "Ctrl + wheel, Ctrl +/-"],
-    ["Zoom to 100%", "Ctrl + 0"],
-    ["Application zoom", "Ctrl + Alt + +/-"],
-    ["Reset application zoom", "Ctrl + Alt + 0"],
-    ["Edit text", "Double click a card"],
-    ["New note", "Double click empty canvas"],
-    ["Select all", "Ctrl + A"],
-    ["Multi select", "Shift + click or drag"],
-    ["Duplicate", "Ctrl + D"],
-    ["Undo / Redo", "Ctrl + Z / Ctrl + Shift + Z"],
-    ["Delete", "Delete / Backspace"],
-    ["Connect cards", "Line tool, drag from one card to another"],
-    ["Save", "Ctrl + S (auto-saves too)"],
+  const k = (...parts) =>
+    `<span class="mn-kbd-keys">${parts.map((p) => `<kbd>${escapeText(p)}</kbd>`).join("")}</span>`;
+  const categories = [
+    {
+      title: "Navigation",
+      rows: [
+        ["Pan canvas", k("Space", "Drag")],
+        ["Hand tool", k("H")],
+        ["Zoom board", k("Ctrl", "Wheel")],
+        ["Reset zoom", k("Ctrl", "0")],
+        ["Fit to view", k("Shift", "1")],
+        ["Zoom to selection", k("Shift", "2")],
+      ],
+    },
+    {
+      title: "Cards",
+      rows: [
+        ["Select tool", k("V")],
+        ["New note", k("Dbl-click")],
+        ["Duplicate", k("Ctrl", "D")],
+        ["Select all", k("Ctrl", "A")],
+        ["Delete", k("Del")],
+      ],
+    },
+    {
+      title: "Inspiration",
+      rows: [
+        ["Toggle panel", k("Ctrl", "Shift", "I")],
+        ["Full-res preview", k("Space")],
+        ["Close overlay", k("Esc")],
+      ],
+    },
+    {
+      title: "App",
+      rows: [
+        ["Command palette", k("Ctrl", "K")],
+        ["Undo / Redo", k("Ctrl", "Z")],
+        ["App zoom", k("Ctrl", "Alt", "±")],
+        ["Settings", k("Ctrl", ",")],
+      ],
+    },
   ];
-  const table = `<div class="mn-kbd-table">${rows
-    .map(([name, keys]) => `<span>${name}</span><span>${keys}</span>`)
+  const html = `<div class="mn-kbd-grid">${categories
+    .map(
+      (cat) => `<div class="mn-kbd-cat">
+        <h4>${escapeText(cat.title)}</h4>
+        ${cat.rows
+          .map(
+            ([name, keys]) =>
+              `<div class="mn-kbd-row"><span>${escapeText(name)}</span>${keys}</div>`
+          )
+          .join("")}
+      </div>`
+    )
     .join("")}</div>`;
   openModal({
     title: "Keyboard shortcuts",
-    body: table,
+    body: html,
     footer: [{ label: "Close", primary: true }],
+    width: "min(580px, calc(100vw - 32px))",
   });
 }
 
@@ -2108,12 +2636,37 @@ function openHelpModal() {
 export function toast(message) {
   const el = refs.toast;
   if (!el) return;
+  el.classList.remove("has-actions");
   el.textContent = message;
   el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.hidden = true;
   }, 2600);
+}
+
+export function toastWithActions(message, actions = []) {
+  const el = refs.toast;
+  if (!el) return;
+  el.classList.add("has-actions");
+  el.innerHTML = `<span class="mn-toast-msg">${escapeText(message)}</span>`;
+  for (const act of actions) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mn-toast-btn" + (act.primary ? " is-primary" : "");
+    btn.textContent = act.label;
+    btn.addEventListener("click", () => {
+      el.hidden = true;
+      clearTimeout(toastTimer);
+      act.onClick?.();
+    });
+    el.append(btn);
+  }
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.hidden = true;
+  }, 5500);
 }
 
 function escapeText(value) {

@@ -15,13 +15,28 @@
   </head>
   <body class="ky-scope">
     <div id="app" class="mn-app" hidden>
-      <nav class="mn-menubar" id="menubar" aria-label="Application menu">
-        <div class="mn-menubar-left">
-          <button type="button" class="mn-logo" id="home-btn" title="Template library" aria-label="Khaoyu Board">
+      <header class="mn-header" id="menubar" aria-label="Application header">
+        <div class="mn-header-left">
+          <button
+            type="button"
+            class="mn-logo mn-appmenu-btn"
+            id="home-btn"
+            title="Menu (File, Edit, Insert, View, Help)"
+            aria-label="Khaoyu Board menu"
+            aria-haspopup="menu"
+          >
             <img class="mn-logo-mark" src="./assets/khaoyu-board.svg" alt="" />
+            <span class="mn-appmenu-chev" aria-hidden="true"></span>
           </button>
+          <span class="mn-topbar-sep"></span>
+          <button type="button" class="mn-icon-btn" id="undo-btn" title="Undo (Ctrl+Z)" disabled></button>
+          <button type="button" class="mn-icon-btn" id="redo-btn" title="Redo (Ctrl+Shift+Z)" disabled></button>
+          <span class="mn-topbar-sep"></span>
+          <nav class="mn-breadcrumb" id="breadcrumb" aria-label="Board path"></nav>
+          <span class="mn-save-state" id="save-state">Saved</span>
         </div>
-        <div class="mn-menubar-center">
+
+        <div class="mn-header-center">
           <button
             type="button"
             class="mn-topbar-search"
@@ -30,26 +45,19 @@
             aria-label="Search commands"
           ></button>
         </div>
-        <div class="mn-menubar-right">
-          <button type="button" class="mn-icon-btn" id="undo-btn" title="Undo (Ctrl+Z)" disabled></button>
-          <button type="button" class="mn-icon-btn" id="redo-btn" title="Redo (Ctrl+Shift+Z)" disabled></button>
+
+        <div class="mn-header-right">
+          <span class="mn-mcp-status" id="mcp-status" title="MCP edits synced" hidden>MCP</span>
+          <button type="button" class="mn-comment-count" id="comment-count" title="Comments"></button>
+          <button
+            type="button"
+            class="mn-icon-btn"
+            id="inspiration-btn"
+            title="Inspiration &amp; More like this (Ctrl+Shift+I)"
+            aria-label="Inspiration panel"
+          ></button>
           <span class="mn-topbar-sep"></span>
-          <span class="mn-comment-count" id="comment-count" title="Comment cards"></span>
-          <button type="button" class="mn-icon-btn" id="inspiration-btn" title="Inspiration &amp; More like this (Ctrl+Shift+I)" aria-label="Inspiration panel"></button>
-          <button type="button" class="mn-icon-btn" id="notification-btn" title="Notifications"></button>
-          <button type="button" class="mn-icon-btn" id="help-btn" title="Keyboard shortcuts"></button>
-          <button type="button" class="mn-icon-btn" id="theme-btn" title="Toggle theme"></button>
-          <button type="button" class="mn-icon-btn" id="language-btn" title="Language" aria-label="Language"></button>
-          <button type="button" class="mn-icon-btn" id="settings-btn" title="Settings"></button>
-        </div>
-      </nav>
-      <header class="mn-topbar">
-        <div class="mn-topbar-left">
-          <button type="button" class="mn-template-btn" id="template-btn" title="Template library"></button>
-          <nav class="mn-breadcrumb" id="breadcrumb" aria-label="Board path"></nav>
-          <span class="mn-save-state" id="save-state">Saved</span>
-        </div>
-        <div class="mn-topbar-right">
+          <button type="button" class="mn-icon-btn" id="settings-btn" title="Settings (Ctrl+,)" aria-label="Settings"></button>
           <button
             type="button"
             class="mn-account-btn"
@@ -75,10 +83,12 @@
           </div>
 
           <div class="mn-zoom" role="group" aria-label="Zoom">
-            <button type="button" class="mn-zoom-btn" data-zoom="out" title="Zoom out">-</button>
-            <span class="mn-zoom-label" id="zoom-label">100%</span>
-            <button type="button" class="mn-zoom-btn" data-zoom="in" title="Zoom in">+</button>
-            <button type="button" class="mn-zoom-btn" data-zoom="reset" title="Reset zoom">1:1</button>
+            <button type="button" class="mn-zoom-btn" data-zoom="out" title="Zoom out (Ctrl+-)">-</button>
+            <button type="button" class="mn-zoom-label" id="zoom-label" data-zoom="presets" title="Zoom presets">100%</button>
+            <button type="button" class="mn-zoom-btn" data-zoom="in" title="Zoom in (Ctrl+=)">+</button>
+            <span class="mn-zoom-sep" aria-hidden="true"></span>
+            <button type="button" class="mn-zoom-btn mn-zoom-fit" data-zoom="fit" title="Fit to view (Shift+1)">Fit</button>
+            <button type="button" class="mn-zoom-btn mn-zoom-reset" data-zoom="reset" title="Reset zoom (Ctrl+0)">1:1</button>
           </div>
 
           <aside
@@ -101,4 +111,3 @@
     <script type="module" src="./js/main.js"></script>
   </body>
 </html>
-

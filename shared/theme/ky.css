@@ -20,30 +20,30 @@
 :root {
   /* Host fallbacks = Photon Studio `dark` skin (Khaoyu design notes §3 "Shared palette — resolved per skin").
      In Photon the host injects the real tokens; these blocks only power the standalone preview. */
-  --ky-palette-black-0: #000000;
-  --ky-palette-black-1: #050505;
-  --ky-palette-black-2: #090909;
-  --ky-palette-black-3: #0d0d0d;
-  --ky-palette-black-4: #111111;
-  --ky-palette-black-5: #151515;
-  --ky-palette-black-6: #1b1b1b;
-  --ky-palette-black-7: #222222;
-  --ky-palette-black-8: #2b2b2b;
+  --ky-palette-black-0: #101114;
+  --ky-palette-black-1: #121316;
+  --ky-palette-black-2: #131417;
+  --ky-palette-black-3: #16181c;
+  --ky-palette-black-4: #181a1e;
+  --ky-palette-black-5: #1e2025;
+  --ky-palette-black-6: #25282f;
+  --ky-palette-black-7: #2c3038;
+  --ky-palette-black-8: #343942;
   --ky-palette-bg: var(--ky-palette-black-0);
   --ky-palette-chrome: var(--ky-palette-black-4);
   --ky-palette-window: var(--ky-palette-black-5);
-  --ky-palette-text: #f7f7f7;
-  --ky-palette-muted: #a4a4a4;
-  --ky-palette-soft: #6b6b6b;
+  --ky-palette-text: #f3f3f5;
+  --ky-palette-muted: #a6a8b0;
+  --ky-palette-soft: #727581;
   --ky-palette-accent: #ecebe7;
   --ky-palette-accent-bright: #ffffff;
-  --ky-palette-on-accent: #0c0c0d;
+  --ky-palette-on-accent: #101114;
   --ky-palette-danger: #f5566f;
   --ky-palette-control: rgba(255, 255, 255, 0.055);
   --ky-palette-control-hover: rgba(255, 255, 255, 0.1);
-  --ky-palette-control-active: rgba(255, 255, 255, 0.14);
-  --ky-palette-stroke: rgba(255, 255, 255, 0.07);
-  --ky-palette-stroke-strong: rgba(255, 255, 255, 0.12);
+  --ky-palette-control-active: rgba(255, 255, 255, 0.15);
+  --ky-palette-stroke: rgba(255, 255, 255, 0.085);
+  --ky-palette-stroke-strong: rgba(255, 255, 255, 0.16);
   --ky-palette-hairline: inset 0 0 0 1px var(--ky-palette-stroke);
   --ky-palette-raise: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0) 60%);
   --ky-palette-glass: rgba(255, 255, 255, 0.075);

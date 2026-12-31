@@ -313,14 +313,14 @@ export function openSettingsPage(page = null) {
           <nav class="mn-prefs-nav" data-role="nav"></nav>
           <div class="mn-prefs-pane">
             <div class="mn-prefs-content" data-role="content"></div>
-            <div class="mn-prefs-resetbar">
-              <button type="button" class="mn-btn" data-role="reset">Reset</button>
-              <span class="mn-prefs-status" data-role="status"></span>
-            </div>
           </div>
         </div>
         <footer class="mn-prefs-foot">
-          <button type="button" class="mn-btn" data-role="done">Done</button>
+          <div class="mn-prefs-foot-left">
+            <button type="button" class="mn-btn mn-btn-secondary" data-role="reset">Reset to defaults</button>
+            <span class="mn-prefs-status" data-role="status"></span>
+          </div>
+          <button type="button" class="mn-btn mn-btn-primary" data-role="done">Done</button>
         </footer>
       </div>
     </div>`;
@@ -463,26 +463,10 @@ function pages() {
             }
           },
         },
-        note(t("general.languageNote")),
-        toggle(t("general.autoUpdate"), "autoUpdateOpenDocuments"),
-        toggle(t("general.exportClipboard"), "exportClipboard"),
-        {
-          type: "select",
-          label: t("general.imageInterpolation"),
-          value: settings.imageInterpolation,
-          options: [
-            ["bicubic", t("general.bicubic")],
-            ["nearest", t("general.nearest")],
-          ],
-          onChange: (value) => {
-            setValue("imageInterpolation", value);
-            applyGlobalSettings();
-          },
-        },
         {
           type: "action",
           label: t("general.boardJson"),
-          buttonLabel: t("general.export"),
+          buttonLabel: `${t("general.export")}…`,
           run: () => exportBoard(),
         },
       ],
@@ -490,9 +474,7 @@ function pages() {
     {
       id: "backup",
       title: t("nav.backup"),
-      rows: () => [
-        { type: "note", text: "Back up or export the local database, assets and settings." },
-      ],
+      rows: () => [],
     },
     {
       id: "appearance",
@@ -557,7 +539,7 @@ function pages() {
           ? [note(t("appearance.appZoomBrowserNote"))]
           : []),
         toggle(t("appearance.reduceMotion"), "reduceMotion", () => applyGlobalSettings()),
-        note(t("appearance.canvas")),
+        subhead(t("appearance.canvas")),
         {
           type: "select",
           label: t("appearance.gridSize"),
@@ -604,7 +586,7 @@ function pages() {
       id: "tools",
       title: t("nav.tools"),
       rows: () =>
-        TOOL_LABELS.map(([key, label]) => ({
+        TOOL_LABELS.filter(([key]) => !toolDisabledReason(key)).map(([key, label]) => ({
           type: "toggle",
           label: t(`tool.${key}`, label),
           checked: !settings.hiddenTools.includes(key),
@@ -614,9 +596,7 @@ function pages() {
     {
       id: "templates",
       title: t("nav.templates"),
-      rows: () => [
-        note("Create templates from a board selection, then manage the library here."),
-      ],
+      rows: () => [],
     },
     {
       id: "performance",
@@ -638,14 +618,6 @@ function pages() {
               renderContent();
             },
           },
-          info(
-            t("performance.currentMode"),
-            gpuOn
-              ? isLinux && !gpu.available
-                ? "GPU requested via WebKitGTK"
-                : "GPU (hardware accelerated)"
-              : "CPU (software rendering)"
-          ),
           {
             type: "toggle",
             label: t("performance.reducedEffects"),
@@ -655,44 +627,28 @@ function pages() {
               ui.setPerformanceMode(checked);
             },
           },
-          ...(systemGraphics?.gpus?.length
-            ? systemGraphics.gpus.map((name, index) =>
-                info(index ? `GPU ${index + 1}` : "System GPU", name)
-              )
-            : []),
-          info(
-            "GPU (WebGL)",
-            isLinux && !gpu.available ? "Hidden by WebKitGTK" : gpu.renderer
-          ),
-          info("GPU vendor (WebGL)", gpu.vendor),
-          info("Graphics API", gpu.version),
-          info("CPU", cpu.cores),
-          info("Memory", cpu.memory),
-          info("Platform", cpu.platform),
-          info("WebView", webviewLabel()),
-          note(
-            "GPU acceleration is applied by the Rust host when the window is created; the CPU fallback uses Chromium software rendering. Restart the app after changing it."
-          ),
-          ...(systemGraphics?.gpus?.length
-            ? [
-                note(
-                  "System GPU names are read from the operating system. The WebGL renderer string is sanitized by the webview and is only a hint, which is why it can show a generic or older model."
-                ),
-              ]
-            : []),
-          ...(isLinux
-            ? [
-                note(
-                  "Linux runs through WebKitGTK. This build now applies WebKit's hardware-acceleration policy from this toggle. WebGL renderer strings are masked, so the probe is only a hint. If it still feels slow, launch with KHAOYU_DEBUG_GRAPHICS=1 to log the policy and environment, or KHAOYU_FORCE_GPU=1 to clear inherited software-rendering variables. For NVIDIA + Wayland, __NV_DISABLE_EXPLICIT_SYNC=1 is applied automatically; WEBKIT_DISABLE_DMABUF_RENDERER=1 is the fallback when the window flickers."
-                ),
-              ]
-            : []),
           {
             type: "action",
             label: t("performance.apply"),
             buttonLabel: t("performance.restart"),
             run: () => bridge.restartApp(),
           },
+          subhead("System"),
+          info(
+            "Renderer",
+            gpuOn
+              ? isLinux && !gpu.available
+                ? `GPU (WebKitGTK) · ${gpu.version}`
+                : `GPU · ${gpu.version}`
+              : "CPU (software)"
+          ),
+          ...(systemGraphics?.gpus?.length
+            ? systemGraphics.gpus.map((name, index) =>
+                info(index ? `GPU ${index + 1}` : "GPU", name)
+              )
+            : [info("GPU (WebGL)", isLinux && !gpu.available ? "Hidden" : gpu.renderer)]),
+          info("CPU / RAM", `${cpu.cores} · ${cpu.memory}`),
+          info("Platform", `${cpu.platform} · ${webviewLabel()}`),
         ];
       },
     },
@@ -704,26 +660,12 @@ function pages() {
         info(
           "Server binary",
           bridge.hasWeb
-            ? "Desktop app only (stdio binary)"
-            : cachedMcpPath ||
-                (bridge.hasTauri
-                  ? "Detecting..."
-                  : "khaoyu-board-mcp.exe (not available in browser preview)")
+            ? "Desktop app only"
+            : cachedMcpPath || (bridge.hasTauri ? "Detecting..." : "khaoyu-board-mcp.exe")
         ),
-        info("Transport", "stdio, JSON-RPC 2.0"),
         info("Database", awaitPath()),
-        info("Tools", "14 board tools (list_boards, get_board, create_card, ...)"),
-        note(
-          "Register this server in any MCP client. The app and the server share the same SQLite database, so agent edits appear in Khaoyu Board immediately."
-        ),
-        info("Client", "Generic MCP client (JSON)"),
-        { type: "code", text: mcpConfig() },
-        {
-          type: "action",
-          label: "Client config",
-          buttonLabel: "Copy JSON",
-          run: () => copyMcpConfig(),
-        },
+        info("Available tools", "21 tools (board, vision, batch edit, Arette)"),
+        { type: "code", text: mcpConfig(), copyable: true },
       ],
     },
     {
@@ -731,53 +673,29 @@ function pages() {
       title: t("nav.about"),
       rows: () => [
         info("Version", currentVersion() || bridge.webInfo?.version || "unknown"),
-        info("Update status", releaseSummary()),
         {
           type: "action",
-          label: "Updates",
+          label: releaseSummary(),
           buttonLabel: "Check for updates",
           run: () => window.dispatchEvent(new CustomEvent("mn:check-updates")),
         },
-        info(
-          "Storage",
-          bridge.hasWeb
-            ? "SQLite via local web server"
-            : bridge.hasTauri
-              ? "SQLite database (offline)"
-              : "localStorage (browser preview)"
-        ),
-        ...(bridge.webInfo
-          ? [
-              info("Mode", "Web (localhost)"),
-              info("Host", bridge.webInfo.host),
-              info("Port", String(bridge.webInfo.port)),
-              info("URL", bridge.webInfo.url),
-            ]
-          : []),
         info("Data folder", awaitPath()),
         info(
-          t("stats.database"),
-          formatBytes(
-            storageStats
-              ? Number(storageStats.databaseBytes || 0) + Number(storageStats.walBytes || 0)
-              : null
-          )
+          t("stats.total"),
+          `${formatBytes(storageStats?.totalBytes)} (${state.boards.filter((b) => !b.parentId).length} boards)`
         ),
-        info(t("stats.assets"), formatBytes(storageStats?.assetsBytes)),
-        info(t("stats.total"), formatBytes(storageStats?.totalBytes)),
-        info("Projects", String(state.boards.filter((board) => !board.parentId).length)),
-        info("Nested boards", String(state.boards.filter((board) => board.parentId).length)),
-        note("Local-first visual boards. Boards stay in the local SQLite database."),
         {
           type: "action",
           label: t("about.feedback"),
           buttonLabel: t("about.open"),
           run: () => bridge.openExternal("https://github.com/dezuhan/khaoyu-board/issues/new"),
         },
+        subhead("Danger zone"),
         {
           type: "action",
-          label: "Reset everything",
-          buttonLabel: "Reset app data",
+          label: "Reset app data",
+          buttonLabel: "Reset app data…",
+          danger: true,
           run: async () => {
             const { confirmAction } = await import("./ui.js");
             const confirmed = await confirmAction({
@@ -798,17 +716,16 @@ function pages() {
               window.location.reload();
             } catch (error) {
               setStatus(error?.message || "Could not reset the app data.");
-              // The in-memory state was cleared; reload to restore it from the database.
               setTimeout(() => window.location.reload(), 1500);
             }
           },
         },
-        note(
-          "Reset everything wipes the local database and preferences. GitHub releases are not affected."
-        ),
       ],
     },
   ];
+}
+function subhead(text) {
+  return { type: "subhead", text };
 }
 function info(label, value) {
   return { type: "info", label, value };
@@ -901,6 +818,7 @@ function renderNav() {
     if (query && !pageMatches(page)) continue;
     const button = document.createElement("button");
     button.type = "button";
+    button.dataset.page = page.id;
     button.className = "mn-prefs-nav-item" + (page.id === activePage ? " is-active" : "");
     button.textContent = page.title;
     button.addEventListener("click", () => {
@@ -1867,19 +1785,16 @@ function renderBackupSection(content) {
     }
   });
   row.append(backup, exportZip, open);
-  const retention = document.createElement("p");
-  retention.className = "mn-prefs-note";
-  retention.textContent = t("backup.retention");
-  section.append(note, autoRow, lastLine, status, row, retention);
+  section.append(autoRow, lastLine, status, row);
 
   const databaseTitle = document.createElement("p");
-  databaseTitle.className = "mn-prefs-group-label";
-  databaseTitle.textContent = t("backup.database", "Database and migration");
+  databaseTitle.className = "mn-prefs-subhead";
+  databaseTitle.textContent = "Database";
   const databaseRow = document.createElement("div");
   databaseRow.className = "mn-account-backup-actions";
   const exportDatabaseButton = document.createElement("button");
   exportDatabaseButton.type = "button";
-  exportDatabaseButton.className = "mn-btn";
+  exportDatabaseButton.className = "mn-btn mn-btn-secondary";
   exportDatabaseButton.textContent = t("backup.exportDatabase", "Export database");
   exportDatabaseButton.addEventListener("click", async () => {
     exportDatabaseButton.disabled = true;
@@ -1898,7 +1813,7 @@ function renderBackupSection(content) {
 
   const importDatabaseButton = document.createElement("button");
   importDatabaseButton.type = "button";
-  importDatabaseButton.className = "mn-btn";
+  importDatabaseButton.className = "mn-btn mn-btn-secondary";
   importDatabaseButton.textContent = t("backup.importDatabase", "Import database");
   if (bridge.hasWeb || !bridge.hasTauri) {
     importDatabaseButton.disabled = true;
@@ -1931,17 +1846,8 @@ function renderBackupSection(content) {
     });
   }
 
-  const tursoButton = document.createElement("button");
-  tursoButton.type = "button";
-  tursoButton.className = "mn-btn mn-btn-quiet";
-  tursoButton.textContent = t("backup.migrateTurso", "Migrate to Turso");
-  tursoButton.disabled = true;
-  tursoButton.title = t("backup.tursoNotReady", "Turso migration is not ready");
-  databaseRow.append(exportDatabaseButton, importDatabaseButton, tursoButton);
-  const databaseNote = document.createElement("p");
-  databaseNote.className = "mn-prefs-note";
-  databaseNote.textContent = t("backup.tursoNotReady", "Turso migration is not ready");
-  section.append(databaseTitle, databaseRow, databaseNote);
+  databaseRow.append(exportDatabaseButton, importDatabaseButton);
+  section.append(databaseTitle, databaseRow);
   content.append(section);
 }
 
@@ -1950,13 +1856,13 @@ function renderToolsGrid(content) {
   const grid = document.createElement("div");
   grid.className = "mn-tools-grid";
   for (const [key, label] of TOOL_LABELS) {
-    const translatedLabel = t(`tool.${key}`, label);
     const disabledReason = toolDisabledReason(key);
+    if (disabledReason) continue;
+    const translatedLabel = t(`tool.${key}`, label);
     const visible = !settings.hiddenTools.includes(key);
     const card = document.createElement("button");
     card.type = "button";
-    card.className =
-      "mn-tool-card" + (disabledReason ? " is-disabled" : visible ? " is-visible" : "");
+    card.className = "mn-tool-card" + (visible ? " is-visible" : "");
     card.dataset.tool = key;
     card.setAttribute("aria-pressed", String(visible));
     if (disabledReason) {
@@ -2099,15 +2005,37 @@ function buildRow(row) {
   const el = document.createElement("div");
   el.className = "mn-prefs-row";
 
+  if (row.type === "subhead") {
+    el.className = "mn-prefs-subhead";
+    el.textContent = row.text;
+    return el;
+  }
   if (row.type === "note") {
     el.append(noteEl(row.text));
     return el;
   }
   if (row.type === "code") {
+    const wrap = document.createElement("div");
+    wrap.className = "mn-prefs-code-wrap";
     const code = document.createElement("pre");
     code.className = "mn-prefs-code";
     code.textContent = row.text;
-    el.append(code);
+    wrap.append(code);
+    if (row.copyable) {
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "mn-btn mn-btn-secondary mn-prefs-code-copy";
+      copyBtn.innerHTML = `${icon("copy", 12)}<span>Copy</span>`;
+      copyBtn.addEventListener("click", async () => {
+        await copyText(row.text, "Copied");
+        copyBtn.innerHTML = `${icon("check", 12)}<span>Copied</span>`;
+        setTimeout(() => {
+          copyBtn.innerHTML = `${icon("copy", 12)}<span>Copy</span>`;
+        }, 1400);
+      });
+      wrap.append(copyBtn);
+    }
+    el.append(wrap);
     return el;
   }
   if (row.type === "info") {
@@ -2120,7 +2048,7 @@ function buildRow(row) {
     el.innerHTML = `<span class="mn-prefs-label">${escape(row.label)}</span>`;
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "mn-btn mn-btn-quiet";
+    button.className = row.danger ? "mn-btn mn-btn-danger" : "mn-btn mn-btn-secondary";
     button.textContent = row.buttonLabel;
     button.disabled = Boolean(row.disabled);
     if (row.disabled) button.title = row.disabledReason || "Coming soon";
